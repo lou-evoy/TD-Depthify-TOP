@@ -8,6 +8,16 @@ if(NOT EXISTS "${TD_SDK_DIR}/TOP_CPlusPlusBase.h")
     message(FATAL_ERROR "TOP_CPlusPlusBase.h not found in TD_SDK_DIR=${TD_SDK_DIR}")
 endif()
 
+set(TD_BIN_DIR "C:/Program Files/Derivative/TouchDesigner/bin"
+    CACHE PATH "TouchDesigner bin directory, source of the TensorRT runtime DLLs")
+
+set(DEPTHIFY_TENSORRT_ROOT "C:/SDK/TensorRT-10.9.0.34"
+    CACHE PATH "TensorRT 10.9 SDK, headers and import libraries only")
+
+if(NOT EXISTS "${DEPTHIFY_TENSORRT_ROOT}/include/NvInfer.h")
+    message(FATAL_ERROR "NvInfer.h not found in DEPTHIFY_TENSORRT_ROOT=${DEPTHIFY_TENSORRT_ROOT}")
+endif()
+
 option(DEPTHIFY_ALLOW_UNSUPPORTED_COMPILER "Pass -allow-unsupported-compiler to nvcc" OFF)
 
 set(CMAKE_CXX_STANDARD 20)
@@ -19,11 +29,23 @@ find_package(CUDAToolkit REQUIRED)
 
 set(DEPTHIFY_ARCHS "75-real;80-real;86-real;89-real;90-real;120-real;120-virtual")
 
+add_library(tensorrt INTERFACE)
+target_include_directories(tensorrt INTERFACE "${DEPTHIFY_TENSORRT_ROOT}/include")
+target_link_libraries(tensorrt INTERFACE
+    "${DEPTHIFY_TENSORRT_ROOT}/lib/nvinfer_10.lib"
+    "${DEPTHIFY_TENSORRT_ROOT}/lib/nvonnxparser_10.lib"
+    delayimp.lib)
+target_link_options(tensorrt INTERFACE
+    /DELAYLOAD:nvinfer_10.dll
+    /DELAYLOAD:nvonnxparser_10.dll)
+
 add_library(depthify_core STATIC
     src/passthrough.cu
+    src/td_runtime.cpp
 )
 target_include_directories(depthify_core PUBLIC src)
-target_link_libraries(depthify_core PUBLIC CUDA::cudart_static)
+target_compile_definitions(depthify_core PUBLIC TD_BIN_DIR="${TD_BIN_DIR}")
+target_link_libraries(depthify_core PUBLIC CUDA::cudart_static tensorrt)
 
 add_library(depthify MODULE
     src/depthify.cpp
@@ -35,7 +57,13 @@ target_link_libraries(depthify PRIVATE depthify_core)
 add_executable(bench bench/main.cpp)
 target_link_libraries(bench PRIVATE depthify_core)
 
-foreach(t depthify_core depthify bench)
+add_executable(trt_interop tests/trt_interop.cpp)
+target_link_libraries(trt_interop PRIVATE depthify_core)
+
+enable_testing()
+add_test(NAME trt_interop COMMAND trt_interop)
+
+foreach(t depthify_core depthify bench trt_interop)
     set_target_properties(${t} PROPERTIES
         CUDA_ARCHITECTURES "${DEPTHIFY_ARCHS}"
         CUDA_RUNTIME_LIBRARY Static
