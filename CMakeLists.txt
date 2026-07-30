@@ -42,6 +42,7 @@ target_link_options(tensorrt INTERFACE
 add_library(depthify_core STATIC
     src/passthrough.cu
     src/td_runtime.cpp
+    src/tensorrt.cpp
 )
 target_include_directories(depthify_core PUBLIC src)
 target_compile_definitions(depthify_core PUBLIC TD_BIN_DIR="${TD_BIN_DIR}")

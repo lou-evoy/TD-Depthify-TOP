@@ -1,70 +1,105 @@
-#include "passthrough.h"
+#include "tensorrt.h"
+#include "td_runtime.h"
 
+#include <algorithm>
+#include <chrono>
 #include <cstdio>
-#include <cstring>
+#include <fstream>
 #include <vector>
 
-int
-main()
+namespace {
+
+std::vector<uint8_t>
+readFile(const char* path)
 {
-    cudaDeviceProp prop{};
-    if (cudaGetDeviceProperties(&prop, 0) != cudaSuccess)
+    std::ifstream f(path, std::ios::binary | std::ios::ate);
+    if (!f)
+        return {};
+    const size_t n = size_t(f.tellg());
+    f.seekg(0);
+    std::vector<uint8_t> buf(n);
+    f.read(reinterpret_cast<char*>(buf.data()), n);
+    return buf;
+}
+
+float
+percentile(std::vector<float>& v, float p)
+{
+    std::sort(v.begin(), v.end());
+    return v[size_t(p * (v.size() - 1))];
+}
+
+}
+
+int
+main(int argc, char** argv)
+{
+    if (argc < 2)
     {
-        std::fprintf(stderr, "no cuda device\n");
+        std::fprintf(stderr, "usage: bench <model.onnx> [resolution] [iterations]\n");
         return 1;
     }
-    std::printf("%s  sm_%d%d  %zu MB\n", prop.name, prop.major, prop.minor,
-                prop.totalGlobalMem >> 20);
+    const int res = argc > 2 ? std::atoi(argv[2]) : 504;
+    const int iters = argc > 3 ? std::atoi(argv[3]) : 200;
 
-    const int w = 1920;
-    const int h = 1080;
-    const size_t pitch = w * sizeof(uchar4);
+    if (!depthify::useTouchDesignerRuntime())
+    {
+        std::fprintf(stderr, "TensorRT runtime not found in %s\n", TD_BIN_DIR);
+        return 1;
+    }
 
-    cudaChannelFormatDesc fmt = cudaCreateChannelDesc<uchar4>();
-    cudaArray_t src = nullptr;
-    cudaArray_t dst = nullptr;
-    cudaMallocArray(&src, &fmt, w, h, cudaArraySurfaceLoadStore);
-    cudaMallocArray(&dst, &fmt, w, h, cudaArraySurfaceLoadStore);
+    std::vector<uint8_t> onnx = readFile(argv[1]);
+    if (onnx.empty())
+    {
+        std::fprintf(stderr, "could not read %s\n", argv[1]);
+        return 1;
+    }
 
-    std::vector<uchar4> in(size_t(w) * h);
-    for (size_t i = 0; i < in.size(); ++i)
-        in[i] = make_uchar4(i & 0xff, (i >> 8) & 0xff, (i >> 16) & 0xff, 0xff);
-    cudaMemcpy2DToArray(src, 0, 0, in.data(), pitch, pitch, h, cudaMemcpyHostToDevice);
+    cudaDeviceProp prop{};
+    cudaGetDeviceProperties(&prop, 0);
+    std::printf("%s  sm_%d%d\n", prop.name, prop.major, prop.minor);
+    std::printf("onnx %s  %.1f MB\n", argv[1], onnx.size() / 1e6);
 
-    cudaResourceDesc rd{};
-    rd.resType = cudaResourceTypeArray;
-    cudaSurfaceObject_t srcSurf = 0;
-    cudaSurfaceObject_t dstSurf = 0;
-    rd.res.array.array = src;
-    cudaCreateSurfaceObject(&srcSurf, &rd);
-    rd.res.array.array = dst;
-    cudaCreateSurfaceObject(&dstSurf, &rd);
+    depthify::TensorRTBackend backend;
+    backend.load(onnx.data(), onnx.size());
+
+    const auto t0 = std::chrono::steady_clock::now();
+    const depthify::EngineKey key{"da3-small", res, res, depthify::Precision::FP16};
+    if (!backend.buildOrLoadEngine(key))
+    {
+        std::fprintf(stderr, "engine build failed: %s\n", backend.lastError());
+        for (const auto& line : backend.log())
+            std::fprintf(stderr, "  [trt] %s\n", line.c_str());
+        return 1;
+    }
+    const double buildSec = std::chrono::duration<double>(
+        std::chrono::steady_clock::now() - t0).count();
+    std::printf("engine built in %.1f s\n", buildSec);
 
     cudaStream_t stream = nullptr;
     cudaStreamCreateWithFlags(&stream, cudaStreamNonBlocking);
 
-    cudaError_t err = depthify::passthrough(srcSurf, dstSurf, w, h, sizeof(uchar4), stream);
-    if (err == cudaSuccess)
-        err = cudaStreamSynchronize(stream);
+    for (int i = 0; i < 20; ++i)
+        backend.enqueue(stream);
+    cudaStreamSynchronize(stream);
 
-    int rc = 1;
-    if (err != cudaSuccess)
+    std::vector<float> ms;
+    ms.reserve(iters);
+    for (int i = 0; i < iters; ++i)
     {
-        std::fprintf(stderr, "passthrough failed: %s\n", cudaGetErrorString(err));
-    }
-    else
-    {
-        std::vector<uchar4> out(in.size());
-        cudaMemcpy2DFromArray(out.data(), pitch, dst, 0, 0, pitch, h, cudaMemcpyDeviceToHost);
-        const bool same = std::memcmp(in.data(), out.data(), in.size() * sizeof(uchar4)) == 0;
-        std::printf("passthrough %s\n", same ? "ok" : "mismatch");
-        rc = same ? 0 : 1;
+        backend.enqueue(stream);
+        cudaStreamSynchronize(stream);
+        ms.push_back(backend.lastInferenceMs());
     }
 
-    cudaDestroySurfaceObject(srcSurf);
-    cudaDestroySurfaceObject(dstSurf);
+    std::printf("%dx%d fp16  p50 %.2f ms  p90 %.2f ms  p99 %.2f ms\n",
+                res, res, percentile(ms, 0.50f), percentile(ms, 0.90f), percentile(ms, 0.99f));
+
+    size_t freeB = 0;
+    size_t totalB = 0;
+    cudaMemGetInfo(&freeB, &totalB);
+    std::printf("vram in use %zu MB\n", (totalB - freeB) >> 20);
+
     cudaStreamDestroy(stream);
-    cudaFreeArray(src);
-    cudaFreeArray(dst);
-    return rc;
+    return 0;
 }
