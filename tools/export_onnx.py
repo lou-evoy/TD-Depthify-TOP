@@ -96,7 +96,8 @@ def main():
     out.mkdir(parents=True, exist_ok=True)
     fp32 = out / f"{args.model}.fp32.onnx"
 
-    # static shape: rope bakes its position table at the traced grid, so one engine per shape
+    # static: da3 does its shape arithmetic with python ints, so tracing bakes the grid into
+    # rope's position table and the view that merges the batch and view axes
     torch.onnx.export(
         wrapper,
         sample,
@@ -141,8 +142,7 @@ def main():
 
     worst = 1.0
     for p in paths:
-        shape = hw
-        x = load_fixture(p, shape).astype(np.float32)
+        x = load_fixture(p, hw).astype(np.float32)
         with torch.inference_mode():
             ref = wrapper(torch.from_numpy(x)).numpy()
         got = sess.run(["depth"], {"image": x})[0]
@@ -152,7 +152,7 @@ def main():
         c = pearson(ref, got)
         err = float(np.abs(ref - got).max())
         worst = min(worst, c)
-        print(f"  {p.name:34s} {shape[1]}x{shape[0]}  corr {c:.6f}  maxabs {err:.5f}")
+        print(f"  {p.name:34s} {hw[1]}x{hw[0]}  corr {c:.6f}  maxabs {err:.5f}")
 
     print(f"worst correlation {worst:.6f} (threshold {args.min_corr})")
     return 0 if worst >= args.min_corr else 1
