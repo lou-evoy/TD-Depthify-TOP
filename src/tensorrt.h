@@ -35,6 +35,7 @@ public:
 
 private:
     void release();
+    bool finishEngine(const EngineKey& key);
 
     std::unique_ptr<TrtLogger> myLogger;
     const uint8_t* myOnnx = nullptr;

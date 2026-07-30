@@ -4,12 +4,68 @@
 #include <NvInfer.h>
 #include <NvOnnxParser.h>
 
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+
 namespace depthify {
 
 namespace {
 
 constexpr const char* kInput = "image";
 constexpr const char* kOutput = "depth";
+
+std::filesystem::path
+cachePath(const EngineKey& key)
+{
+    const char* base = std::getenv("LOCALAPPDATA");
+    if (!base)
+        return {};
+
+    char name[256];
+    std::snprintf(name, sizeof(name), "%s_%dx%d_p%d.engine",
+                  key.modelId, key.width, key.height, int(key.precision));
+    return std::filesystem::path(base) / "depthify" / "engines" / name;
+}
+
+std::vector<uint8_t>
+readPlan(const std::filesystem::path& p)
+{
+    std::error_code ec;
+    if (p.empty() || !std::filesystem::exists(p, ec))
+        return {};
+
+    std::ifstream f(p, std::ios::binary | std::ios::ate);
+    if (!f)
+        return {};
+    const size_t n = size_t(f.tellg());
+    f.seekg(0);
+    std::vector<uint8_t> buf(n);
+    f.read(reinterpret_cast<char*>(buf.data()), std::streamsize(n));
+    return buf;
+}
+
+void
+writePlan(const std::filesystem::path& p, const void* data, size_t bytes)
+{
+    if (p.empty())
+        return;
+
+    std::error_code ec;
+    std::filesystem::create_directories(p.parent_path(), ec);
+
+    // a torn engine file must never be loadable, so publish it atomically
+    const std::filesystem::path tmp = p.string() + ".tmp";
+    {
+        std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
+        if (!f)
+            return;
+        f.write(static_cast<const char*>(data), std::streamsize(bytes));
+        if (!f)
+            return;
+    }
+    std::filesystem::rename(tmp, p, ec);
+}
 
 size_t
 volume(const nvinfer1::Dims& d)
@@ -91,6 +147,18 @@ TensorRTBackend::buildOrLoadEngine(const EngineKey& key)
 {
     release();
 
+    myRuntime = nvinfer1::createInferRuntime(*myLogger);
+
+    const std::filesystem::path cache = cachePath(key);
+    const std::vector<uint8_t> cached = readPlan(cache);
+    if (!cached.empty())
+    {
+        myEngine = myRuntime->deserializeCudaEngine(cached.data(), cached.size());
+        if (myEngine)
+            return finishEngine(key);
+        // a driver update invalidates engines, so fall through and rebuild silently
+    }
+
     auto builder = std::unique_ptr<nvinfer1::IBuilder>(nvinfer1::createInferBuilder(*myLogger));
     if (!builder)
     {
@@ -121,7 +189,6 @@ TensorRTBackend::buildOrLoadEngine(const EngineKey& key)
         return false;
     }
 
-    myRuntime = nvinfer1::createInferRuntime(*myLogger);
     myEngine = myRuntime->deserializeCudaEngine(plan->data(), plan->size());
     if (!myEngine)
     {
@@ -129,6 +196,13 @@ TensorRTBackend::buildOrLoadEngine(const EngineKey& key)
         return false;
     }
 
+    writePlan(cache, plan->data(), plan->size());
+    return finishEngine(key);
+}
+
+bool
+TensorRTBackend::finishEngine(const EngineKey& key)
+{
     const nvinfer1::Dims in = myEngine->getTensorShape(kInput);
     const nvinfer1::Dims out = myEngine->getTensorShape(kOutput);
     if (in.nbDims != 4 || in.d[2] != key.height || in.d[3] != key.width)

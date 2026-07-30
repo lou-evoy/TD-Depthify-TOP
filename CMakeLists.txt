@@ -41,6 +41,7 @@ target_link_options(tensorrt INTERFACE
 
 add_library(depthify_core STATIC
     src/passthrough.cu
+    src/kernels.cu
     src/td_runtime.cpp
     src/tensorrt.cpp
 )
