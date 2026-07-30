@@ -102,7 +102,6 @@ DepthifyTOP::DepthifyTOP(const OP_NodeInfo*, TOP_Context* context) :
     myContext(context)
 {
     CUDA_CHECK(myStatus, cudaStreamCreateWithFlags(&myStream, cudaStreamNonBlocking));
-    CUDA_CHECK(myStatus, cudaMalloc(&myRange, sizeof(float2)));
 }
 
 DepthifyTOP::~DepthifyTOP()
@@ -266,10 +265,15 @@ DepthifyTOP::cook(TOP_Output* output, const OP_Inputs* inputs)
     if (!outArray)
         return;
 
-    const bool ready = active && ensureEngine(resolution);
-
     if (!myContext->beginCUDAOperations(nullptr))
         return;
+
+    // engine load allocates device memory and creates events, which are only valid
+    // against the context touchdesigner makes current inside this window
+    if (!myRange)
+        CUDA_CHECK(myStatus, cudaMalloc(&myRange, sizeof(float2)));
+
+    const bool ready = active && myStatus.ok() && ensureEngine(resolution);
 
     if (!ready)
     {
