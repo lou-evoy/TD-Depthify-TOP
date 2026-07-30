@@ -1,0 +1,10 @@
+build/
+out/
+.vs/
+.vscode/
+.claude/
+*.user
+models/*.onnx
+models/*.pt
+models/*.safetensors
+src/generated/
