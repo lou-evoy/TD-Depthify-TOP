@@ -32,15 +32,9 @@ public:
 private:
     void cook(TD::TOP_Output* output, const TD::OP_Inputs* inputs);
     bool ensureEngine(int variant);
-    void passthrough(const TD::OP_CUDAArrayInfo* in, const TD::OP_CUDAArrayInfo* out,
-                     const TD::OP_TextureDesc& desc);
 
     TD::TOP_Context* myContext;
     cudaStream_t myStream = nullptr;
-    cudaSurfaceObject_t myInSurface = 0;
-    cudaSurfaceObject_t myOutSurface = 0;
-    cudaTextureObject_t myInTexture = 0;
-    cudaArray_t myBoundInput = nullptr;
 
     TensorRTBackend myBackend;
     int myVariant = -1;

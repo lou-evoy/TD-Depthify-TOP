@@ -76,24 +76,37 @@ isFloat(OP_PixelFormat f)
     }
 }
 
-void
-bindSurface(depthify::CudaStatus& st, cudaSurfaceObject_t* surface, cudaArray_t array)
+// touchdesigner pools its textures, so a recycled cudaArray address can match a surface
+// whose backing resource is already gone; these are cheap enough to rebuild every cook
+cudaSurfaceObject_t
+makeSurface(depthify::CudaStatus& st, cudaArray_t array)
 {
-    if (*surface)
-    {
-        cudaResourceDesc desc;
-        if (cudaGetSurfaceObjectResourceDesc(&desc, *surface) == cudaSuccess &&
-            desc.resType == cudaResourceTypeArray && desc.res.array.array == array)
-            return;
-
-        CUDA_CHECK(st, cudaDestroySurfaceObject(*surface));
-        *surface = 0;
-    }
-
     cudaResourceDesc desc{};
     desc.resType = cudaResourceTypeArray;
     desc.res.array.array = array;
-    CUDA_CHECK(st, cudaCreateSurfaceObject(surface, &desc));
+
+    cudaSurfaceObject_t surface = 0;
+    CUDA_CHECK(st, cudaCreateSurfaceObject(&surface, &desc));
+    return surface;
+}
+
+cudaTextureObject_t
+makeTexture(depthify::CudaStatus& st, cudaArray_t array, bool floatFormat)
+{
+    cudaResourceDesc rd{};
+    rd.resType = cudaResourceTypeArray;
+    rd.res.array.array = array;
+
+    cudaTextureDesc td{};
+    td.addressMode[0] = cudaAddressModeClamp;
+    td.addressMode[1] = cudaAddressModeClamp;
+    td.filterMode = cudaFilterModeLinear;
+    td.readMode = floatFormat ? cudaReadModeElementType : cudaReadModeNormalizedFloat;
+    td.normalizedCoords = 1;
+
+    cudaTextureObject_t texture = 0;
+    CUDA_CHECK(st, cudaCreateTextureObject(&texture, &rd, &td, nullptr));
+    return texture;
 }
 
 }
@@ -108,12 +121,6 @@ DepthifyTOP::DepthifyTOP(const OP_NodeInfo*, TOP_Context* context) :
 
 DepthifyTOP::~DepthifyTOP()
 {
-    if (myInTexture)
-        cudaDestroyTextureObject(myInTexture);
-    if (myInSurface)
-        cudaDestroySurfaceObject(myInSurface);
-    if (myOutSurface)
-        cudaDestroySurfaceObject(myOutSurface);
     if (myRange)
         cudaFree(myRange);
     if (myStream)
@@ -179,7 +186,7 @@ DepthifyTOP::setupParameters(OP_ParameterManager* manager, void*)
 void
 DepthifyTOP::buildDynamicMenu(const OP_Inputs* inputs, OP_BuildDynamicMenuInfo* info, void*)
 {
-    if (strcmp(info->name, "Resolution"))
+    if (_stricmp(info->name, "Resolution"))
         return;
 
     const int model = std::min(inputs->getParInt("Model"), modelCount() - 1);
@@ -221,18 +228,6 @@ DepthifyTOP::ensureEngine(int variant)
 }
 
 void
-DepthifyTOP::passthrough(const OP_CUDAArrayInfo* in, const OP_CUDAArrayInfo* out,
-                         const OP_TextureDesc& desc)
-{
-    bindSurface(myStatus, &myInSurface, in->cudaArray);
-    bindSurface(myStatus, &myOutSurface, out->cudaArray);
-    if (myStatus.ok())
-        CUDA_CHECK(myStatus, depthify::passthrough(myInSurface, myOutSurface, desc.width,
-                                                   desc.height, pixelBytes(desc.pixelFormat),
-                                                   myStream));
-}
-
-void
 DepthifyTOP::execute(TOP_Output* output, const OP_Inputs* inputs, void* reserved)
 {
     try
@@ -250,13 +245,8 @@ DepthifyTOP::cook(TOP_Output* output, const OP_Inputs* inputs)
 {
     myError.clear();
     myWarning.clear();
-
-    if (!myStatus.ok())
-    {
-        myError = std::string("CUDA error in ") + myStatus.call + ": " +
-                  cudaGetErrorString(myStatus.code);
-        return;
-    }
+    // a failure on one cook must not disable the node forever
+    myStatus.clear();
 
     if (inputs->getNumInputs() < 1)
     {
@@ -317,51 +307,43 @@ DepthifyTOP::cook(TOP_Output* output, const OP_Inputs* inputs)
 
     const bool ready = active && myStatus.ok() && ensureEngine(variant);
 
+    const cudaSurfaceObject_t outSurface = makeSurface(myStatus, outArray->cudaArray);
+
     if (!ready)
     {
-        passthrough(inArray, outArray, desc);
-        myContext->endCUDAOperations(nullptr);
-        return;
+        const cudaSurfaceObject_t inSurface = makeSurface(myStatus, inArray->cudaArray);
+        if (myStatus.ok())
+            CUDA_CHECK(myStatus, depthify::passthrough(inSurface, outSurface, desc.width,
+                                                       desc.height,
+                                                       pixelBytes(desc.pixelFormat), myStream));
+        cudaDestroySurfaceObject(inSurface);
     }
-
-    if (myBoundInput != inArray->cudaArray)
+    else
     {
-        if (myInTexture)
-            cudaDestroyTextureObject(myInTexture);
+        const cudaTextureObject_t inTexture =
+            makeTexture(myStatus, inArray->cudaArray, isFloat(desc.pixelFormat));
 
-        cudaResourceDesc rd{};
-        rd.resType = cudaResourceTypeArray;
-        rd.res.array.array = inArray->cudaArray;
+        const Letterbox box =
+            letterbox(int(desc.width), int(desc.height), resolution, resolution);
+        const bool bgra = desc.pixelFormat == OP_PixelFormat::BGRA8Fixed;
 
-        cudaTextureDesc td{};
-        td.addressMode[0] = cudaAddressModeClamp;
-        td.addressMode[1] = cudaAddressModeClamp;
-        td.filterMode = cudaFilterModeLinear;
-        td.readMode = isFloat(desc.pixelFormat) ? cudaReadModeElementType
-                                                : cudaReadModeNormalizedFloat;
-        td.normalizedCoords = 1;
-        CUDA_CHECK(myStatus, cudaCreateTextureObject(&myInTexture, &rd, &td, nullptr));
-        myBoundInput = inArray->cudaArray;
+        if (myStatus.ok())
+        {
+            CUDA_CHECK(myStatus, preprocess(inTexture, myBackend.inputBinding(), resolution,
+                                            resolution, box, bgra, myStream));
+            if (!myBackend.enqueue(myStream))
+                myError = myBackend.lastError();
+            CUDA_CHECK(myStatus, reduceRange(myBackend.outputBinding(), resolution, resolution,
+                                             box, myRange, myStream));
+            CUDA_CHECK(myStatus, postprocess(myBackend.outputBinding(), resolution, resolution,
+                                             outSurface, int(desc.width), int(desc.height),
+                                             box, myRange, invert, rgba, myStream));
+        }
+
+        cudaDestroyTextureObject(inTexture);
     }
 
-    bindSurface(myStatus, &myOutSurface, outArray->cudaArray);
-
-    const Letterbox box = letterbox(int(desc.width), int(desc.height), resolution, resolution);
-    const bool bgra = desc.pixelFormat == OP_PixelFormat::BGRA8Fixed;
-
-    if (myStatus.ok())
-    {
-        CUDA_CHECK(myStatus, preprocess(myInTexture, myBackend.inputBinding(), resolution,
-                                        resolution, box, bgra, myStream));
-        if (!myBackend.enqueue(myStream))
-            myError = myBackend.lastError();
-        CUDA_CHECK(myStatus, reduceRange(myBackend.outputBinding(), resolution, resolution,
-                                         box, myRange, myStream));
-        CUDA_CHECK(myStatus, postprocess(myBackend.outputBinding(), resolution, resolution,
-                                         myOutSurface, int(desc.width), int(desc.height),
-                                         box, myRange, invert, rgba, myStream));
-    }
-
+    cudaDestroySurfaceObject(outSurface);
     myContext->endCUDAOperations(nullptr);
 
     if (!myStatus.ok())
