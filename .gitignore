@@ -8,3 +8,4 @@ models/*.onnx
 models/*.pt
 models/*.safetensors
 src/generated/
+tests/fixtures/
