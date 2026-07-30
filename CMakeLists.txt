@@ -38,8 +38,10 @@ function(depthify_embed option id file)
 endfunction()
 
 set(DEPTHIFY_MODEL_DEFS "")
-depthify_embed(DEPTHIFY_EMBED_TIER1 DEPTHIFY_RES_DA3_SMALL da3-small.fp16.onnx)
-depthify_embed(DEPTHIFY_EMBED_TIER2 DEPTHIFY_RES_DA3_BASE da3-base.fp16.onnx)
+depthify_embed(DEPTHIFY_EMBED_TIER1 DEPTHIFY_RES_DA3_SMALL_252 da3-small.252.fp16.onnx)
+depthify_embed(DEPTHIFY_EMBED_TIER1 DEPTHIFY_RES_DA3_SMALL_504 da3-small.504.fp16.onnx)
+depthify_embed(DEPTHIFY_EMBED_TIER2 DEPTHIFY_RES_DA3_BASE_252 da3-base.252.fp16.onnx)
+depthify_embed(DEPTHIFY_EMBED_TIER2 DEPTHIFY_RES_DA3_BASE_504 da3-base.504.fp16.onnx)
 
 if(DEPTHIFY_EMBED_TIER1)
     list(APPEND DEPTHIFY_MODEL_DEFS DEPTHIFY_HAS_TIER1)

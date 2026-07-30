@@ -4,14 +4,12 @@
 #include "weights.h"
 
 #include <algorithm>
+#include <cstring>
 #include <vector>
 
 using namespace TD;
 
 namespace {
-
-// static-shape onnx, so each resolution needs its own embedded export
-constexpr int kResolutions[] = {504};
 
 int
 pixelBytes(OP_PixelFormat f)
@@ -159,8 +157,7 @@ DepthifyTOP::setupParameters(OP_ParameterManager* manager, void*)
         sp.label = "Resolution";
         sp.page = "Depth";
         sp.defaultValue = "504";
-        const char* names[] = {"504"};
-        manager->appendMenu(sp, 1, names, names);
+        manager->appendDynamicStringMenu(sp);
     }
     {
         OP_NumericParameter np("Invert");
@@ -179,14 +176,32 @@ DepthifyTOP::setupParameters(OP_ParameterManager* manager, void*)
     }
 }
 
-bool
-DepthifyTOP::ensureEngine(int model, int resolution)
+void
+DepthifyTOP::buildDynamicMenu(const OP_Inputs* inputs, OP_BuildDynamicMenuInfo* info, void*)
 {
-    if (myEngineReady && myModel == model && myResolution == resolution)
+    if (strcmp(info->name, "Resolution"))
+        return;
+
+    const int model = std::min(inputs->getParInt("Model"), modelCount() - 1);
+    for (int i = 0; i < variantCount(); ++i)
+    {
+        if (variants()[i].model != model)
+            continue;
+
+        char text[16];
+        std::snprintf(text, sizeof(text), "%d", variants()[i].resolution);
+        info->addMenuEntry(text, text);
+    }
+}
+
+bool
+DepthifyTOP::ensureEngine(int variant)
+{
+    if (myEngineReady && myVariant == variant)
         return true;
 
-    const Model& m = models()[model];
-    const Blob blob = weights(m.resource);
+    const Variant& v = variants()[variant];
+    const Blob blob = weights(v.resource);
     if (!blob.valid())
     {
         myError = "The embedded model is missing from this build.";
@@ -195,10 +210,10 @@ DepthifyTOP::ensureEngine(int model, int resolution)
 
     myBackend.load(blob.data, blob.bytes);
 
-    const EngineKey key{m.id, resolution, resolution, Precision::FP16};
+    const EngineKey key{models()[v.model].id, v.resolution, v.resolution, Precision::FP16};
     myEngineReady = myBackend.buildOrLoadEngine(key);
-    myModel = model;
-    myResolution = resolution;
+    myVariant = variant;
+    myResolution = v.resolution;
 
     if (!myEngineReady)
         myError = myBackend.lastError();
@@ -270,8 +285,10 @@ DepthifyTOP::cook(TOP_Output* output, const OP_Inputs* inputs)
     const bool active = inputs->getParInt("Active") != 0;
     const bool invert = inputs->getParInt("Invert") != 0;
     const bool rgba = inputs->getParInt("Format") != 0;
-    const int resolution = kResolutions[inputs->getParInt("Resolution")];
     const int model = std::min(inputs->getParInt("Model"), modelCount() - 1);
+    const char* wanted = inputs->getParString("Resolution");
+    const int variant = selectVariant(model, wanted ? std::atoi(wanted) : 504);
+    const int resolution = variants()[variant].resolution;
 
     OP_CUDAAcquireInfo acquire;
     acquire.stream = myStream;
@@ -298,7 +315,7 @@ DepthifyTOP::cook(TOP_Output* output, const OP_Inputs* inputs)
     if (!myRange)
         CUDA_CHECK(myStatus, cudaMalloc(&myRange, sizeof(float2)));
 
-    const bool ready = active && myStatus.ok() && ensureEngine(model, resolution);
+    const bool ready = active && myStatus.ok() && ensureEngine(variant);
 
     if (!ready)
     {
@@ -392,7 +409,7 @@ DepthifyTOP::getInfoDATEntries(int32_t index, int32_t, OP_InfoDATEntries* entrie
 {
     char value[512];
 
-    const Model& m = models()[myModel < 0 ? 0 : myModel];
+    const Model& m = models()[variants()[myVariant < 0 ? 0 : myVariant].model];
 
     switch (index)
     {

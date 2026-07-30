@@ -94,7 +94,7 @@ def main():
 
     out = pathlib.Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
-    fp32 = out / f"{args.model}.fp32.onnx"
+    fp32 = out / f"{args.model}.{args.res}.fp32.onnx"
 
     # static: da3 does its shape arithmetic with python ints, so tracing bakes the grid into
     # rope's position table and the view that merges the batch and view axes
@@ -126,7 +126,7 @@ def main():
 
     del half.graph.value_info[:]
     half = onnx.shape_inference.infer_shapes(half)
-    fp16_path = out / f"{args.model}.fp16.onnx"
+    fp16_path = out / f"{args.model}.{args.res}.fp16.onnx"
     onnx.save(half, str(fp16_path))
 
     print(f"{args.model}  {license_id}  {fp16_path}  {fp16_path.stat().st_size / 1e6:.1f} MB")

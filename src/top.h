@@ -18,6 +18,8 @@ public:
     void getGeneralInfo(TD::TOP_GeneralInfo*, const TD::OP_Inputs*, void*) override;
     void execute(TD::TOP_Output* output, const TD::OP_Inputs* inputs, void* reserved) override;
     void setupParameters(TD::OP_ParameterManager* manager, void* reserved) override;
+    void buildDynamicMenu(const TD::OP_Inputs* inputs, TD::OP_BuildDynamicMenuInfo* info,
+                          void* reserved) override;
 
     int32_t getNumInfoCHOPChans(void* reserved) override;
     void getInfoCHOPChan(int32_t index, TD::OP_InfoCHOPChan* chan, void* reserved) override;
@@ -29,7 +31,7 @@ public:
 
 private:
     void cook(TD::TOP_Output* output, const TD::OP_Inputs* inputs);
-    bool ensureEngine(int model, int resolution);
+    bool ensureEngine(int variant);
     void passthrough(const TD::OP_CUDAArrayInfo* in, const TD::OP_CUDAArrayInfo* out,
                      const TD::OP_TextureDesc& desc);
 
@@ -41,7 +43,7 @@ private:
     cudaArray_t myBoundInput = nullptr;
 
     TensorRTBackend myBackend;
-    int myModel = -1;
+    int myVariant = -1;
     int myResolution = 0;
     bool myEngineReady = false;
     float2* myRange = nullptr;
