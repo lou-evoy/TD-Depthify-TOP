@@ -1,6 +1,10 @@
 #include "top.h"
 #include "passthrough.h"
+#include "registry.h"
 #include "weights.h"
+
+#include <algorithm>
+#include <vector>
 
 using namespace TD;
 
@@ -135,13 +139,20 @@ DepthifyTOP::setupParameters(OP_ParameterManager* manager, void*)
         manager->appendToggle(np);
     }
     {
+        const int n = modelCount();
+        std::vector<const char*> names(n);
+        std::vector<const char*> labels(n);
+        for (int i = 0; i < n; ++i)
+        {
+            names[i] = models()[i].menuName;
+            labels[i] = models()[i].menuLabel;
+        }
+
         OP_StringParameter sp("Model");
         sp.label = "Model";
         sp.page = "Depth";
-        sp.defaultValue = "da3small";
-        const char* names[] = {"da3small"};
-        const char* labels[] = {"DA3 Small"};
-        manager->appendMenu(sp, 1, names, labels);
+        sp.defaultValue = names[0];
+        manager->appendMenu(sp, n, names.data(), labels.data());
     }
     {
         OP_StringParameter sp("Resolution");
@@ -157,15 +168,25 @@ DepthifyTOP::setupParameters(OP_ParameterManager* manager, void*)
         np.page = "Output";
         manager->appendToggle(np);
     }
+    {
+        OP_StringParameter sp("Format");
+        sp.label = "Format";
+        sp.page = "Output";
+        sp.defaultValue = "mono";
+        const char* names[] = {"mono", "rgba"};
+        const char* labels[] = {"32-bit float (R)", "32-bit float (RGBA)"};
+        manager->appendMenu(sp, 2, names, labels);
+    }
 }
 
 bool
-DepthifyTOP::ensureEngine(int resolution)
+DepthifyTOP::ensureEngine(int model, int resolution)
 {
-    if (myEngineReady && myResolution == resolution)
+    if (myEngineReady && myModel == model && myResolution == resolution)
         return true;
 
-    const Blob blob = weights(DEPTHIFY_RES_DA3_SMALL);
+    const Model& m = models()[model];
+    const Blob blob = weights(m.resource);
     if (!blob.valid())
     {
         myError = "The embedded model is missing from this build.";
@@ -174,8 +195,9 @@ DepthifyTOP::ensureEngine(int resolution)
 
     myBackend.load(blob.data, blob.bytes);
 
-    const EngineKey key{"da3-small", resolution, resolution, Precision::FP16};
+    const EngineKey key{m.id, resolution, resolution, Precision::FP16};
     myEngineReady = myBackend.buildOrLoadEngine(key);
+    myModel = model;
     myResolution = resolution;
 
     if (!myEngineReady)
@@ -247,7 +269,9 @@ DepthifyTOP::cook(TOP_Output* output, const OP_Inputs* inputs)
 
     const bool active = inputs->getParInt("Active") != 0;
     const bool invert = inputs->getParInt("Invert") != 0;
+    const bool rgba = inputs->getParInt("Format") != 0;
     const int resolution = kResolutions[inputs->getParInt("Resolution")];
+    const int model = std::min(inputs->getParInt("Model"), modelCount() - 1);
 
     OP_CUDAAcquireInfo acquire;
     acquire.stream = myStream;
@@ -259,7 +283,8 @@ DepthifyTOP::cook(TOP_Output* output, const OP_Inputs* inputs)
     outInfo.textureDesc = desc;
     outInfo.stream = myStream;
     if (active)
-        outInfo.textureDesc.pixelFormat = OP_PixelFormat::Mono32Float;
+        outInfo.textureDesc.pixelFormat =
+            rgba ? OP_PixelFormat::RGBA32Float : OP_PixelFormat::Mono32Float;
 
     const OP_CUDAArrayInfo* outArray = output->createCUDAArray(outInfo, nullptr);
     if (!outArray)
@@ -273,7 +298,7 @@ DepthifyTOP::cook(TOP_Output* output, const OP_Inputs* inputs)
     if (!myRange)
         CUDA_CHECK(myStatus, cudaMalloc(&myRange, sizeof(float2)));
 
-    const bool ready = active && myStatus.ok() && ensureEngine(resolution);
+    const bool ready = active && myStatus.ok() && ensureEngine(model, resolution);
 
     if (!ready)
     {
@@ -317,7 +342,7 @@ DepthifyTOP::cook(TOP_Output* output, const OP_Inputs* inputs)
                                          box, myRange, myStream));
         CUDA_CHECK(myStatus, postprocess(myBackend.outputBinding(), resolution, resolution,
                                          myOutSurface, int(desc.width), int(desc.height),
-                                         box, myRange, invert, myStream));
+                                         box, myRange, invert, rgba, myStream));
     }
 
     myContext->endCUDAOperations(nullptr);
@@ -367,15 +392,17 @@ DepthifyTOP::getInfoDATEntries(int32_t index, int32_t, OP_InfoDATEntries* entrie
 {
     char value[512];
 
+    const Model& m = models()[myModel < 0 ? 0 : myModel];
+
     switch (index)
     {
         case 0:
             entries->values[0]->setString("model");
-            entries->values[1]->setString("DA3-SMALL");
+            entries->values[1]->setString(m.displayName);
             return;
         case 1:
             entries->values[0]->setString("license");
-            entries->values[1]->setString("Apache-2.0");
+            entries->values[1]->setString(m.license);
             return;
         default:
             entries->values[0]->setString("last_error");

@@ -93,6 +93,7 @@ sampleDepth(const float* depth, int w, int h, float fx, float fy)
            (p01 * (1.0f - ax) + p11 * ax) * ay;
 }
 
+template <bool Rgba>
 __global__ void
 postprocessKernel(const float* depth, int dw, int dh, cudaSurfaceObject_t dst,
                   int w, int h, depthify::Letterbox box, const float2* range, bool invert)
@@ -111,7 +112,10 @@ postprocessKernel(const float* depth, int dw, int dh, cudaSurfaceObject_t dst,
     if (invert)
         t = 1.0f - t;
 
-    surf2Dwrite(t, dst, x * (int)sizeof(float), y);
+    if constexpr (Rgba)
+        surf2Dwrite(make_float4(t, t, t, 1.0f), dst, x * (int)sizeof(float4), y);
+    else
+        surf2Dwrite(t, dst, x * (int)sizeof(float), y);
 }
 
 dim3
@@ -165,11 +169,18 @@ reduceRange(const float* depth, int w, int h, const Letterbox& box,
 cudaError_t
 postprocess(const float* depth, int depthW, int depthH, cudaSurfaceObject_t dst,
             int dstW, int dstH, const Letterbox& box, const float2* range, bool invert,
-            cudaStream_t stream)
+            bool rgba, cudaStream_t stream)
 {
     const dim3 block(16, 16);
-    postprocessKernel<<<grid(dstW, dstH, block), block, 0, stream>>>(
-        depth, depthW, depthH, dst, dstW, dstH, box, range, invert);
+    const dim3 g = grid(dstW, dstH, block);
+
+    if (rgba)
+        postprocessKernel<true><<<g, block, 0, stream>>>(
+            depth, depthW, depthH, dst, dstW, dstH, box, range, invert);
+    else
+        postprocessKernel<false><<<g, block, 0, stream>>>(
+            depth, depthW, depthH, dst, dstW, dstH, box, range, invert);
+
     return cudaGetLastError();
 }
 

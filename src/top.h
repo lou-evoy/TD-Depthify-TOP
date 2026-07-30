@@ -29,7 +29,7 @@ public:
 
 private:
     void cook(TD::TOP_Output* output, const TD::OP_Inputs* inputs);
-    bool ensureEngine(int resolution);
+    bool ensureEngine(int model, int resolution);
     void passthrough(const TD::OP_CUDAArrayInfo* in, const TD::OP_CUDAArrayInfo* out,
                      const TD::OP_TextureDesc& desc);
 
@@ -41,6 +41,7 @@ private:
     cudaArray_t myBoundInput = nullptr;
 
     TensorRTBackend myBackend;
+    int myModel = -1;
     int myResolution = 0;
     bool myEngineReady = false;
     float2* myRange = nullptr;

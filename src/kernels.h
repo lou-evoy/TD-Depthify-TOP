@@ -22,7 +22,7 @@ cudaError_t reduceRange(const float* depth, int w, int h, const Letterbox& box,
 
 cudaError_t postprocess(const float* depth, int depthW, int depthH,
                         cudaSurfaceObject_t dst, int dstW, int dstH,
-                        const Letterbox& box, const float2* range, bool invert,
+                        const Letterbox& box, const float2* range, bool invert, bool rgba,
                         cudaStream_t stream);
 
 }

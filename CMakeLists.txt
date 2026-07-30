@@ -20,6 +20,7 @@ endif()
 
 option(DEPTHIFY_ALLOW_UNSUPPORTED_COMPILER "Pass -allow-unsupported-compiler to nvcc" OFF)
 option(DEPTHIFY_EMBED_TIER1 "Embed DA3-SMALL" ON)
+option(DEPTHIFY_EMBED_TIER2 "Embed DA3-BASE" ON)
 
 set(DEPTHIFY_MODEL_DIR "${CMAKE_SOURCE_DIR}/models" CACHE PATH "Exported fp16 onnx")
 
@@ -36,7 +37,17 @@ function(depthify_embed option id file)
     set(DEPTHIFY_RC_ENTRIES "${DEPTHIFY_RC_ENTRIES}${id} RCDATA \"${escaped}\"\n" PARENT_SCOPE)
 endfunction()
 
+set(DEPTHIFY_MODEL_DEFS "")
 depthify_embed(DEPTHIFY_EMBED_TIER1 DEPTHIFY_RES_DA3_SMALL da3-small.fp16.onnx)
+depthify_embed(DEPTHIFY_EMBED_TIER2 DEPTHIFY_RES_DA3_BASE da3-base.fp16.onnx)
+
+if(DEPTHIFY_EMBED_TIER1)
+    list(APPEND DEPTHIFY_MODEL_DEFS DEPTHIFY_HAS_TIER1)
+endif()
+if(DEPTHIFY_EMBED_TIER2)
+    list(APPEND DEPTHIFY_MODEL_DEFS DEPTHIFY_HAS_TIER2)
+endif()
+
 configure_file(src/weights.rc.in "${CMAKE_BINARY_DIR}/weights.rc" @ONLY)
 
 set(CMAKE_CXX_STANDARD 20)
@@ -72,9 +83,11 @@ add_library(depthify MODULE
     src/depthify.cpp
     src/top.cpp
     src/weights.cpp
+    src/registry.cpp
     "${CMAKE_BINARY_DIR}/weights.rc"
 )
 target_include_directories(depthify PRIVATE "${TD_SDK_DIR}" src)
+target_compile_definitions(depthify PRIVATE ${DEPTHIFY_MODEL_DEFS})
 target_link_libraries(depthify PRIVATE depthify_core)
 
 add_executable(bench bench/main.cpp)

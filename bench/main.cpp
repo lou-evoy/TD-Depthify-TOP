@@ -6,6 +6,7 @@
 #include <chrono>
 #include <cstdio>
 #include <fstream>
+#include <string>
 #include <vector>
 
 namespace {
@@ -87,8 +88,13 @@ main(int argc, char** argv)
     depthify::TensorRTBackend backend;
     backend.load(onnx.data(), onnx.size());
 
+    // cache key must follow the model, not the harness, or engines collide
+    std::string id = argv[1];
+    id = id.substr(id.find_last_of("/\\") + 1);
+    id = id.substr(0, id.find('.'));
+
     const auto t0 = std::chrono::steady_clock::now();
-    const depthify::EngineKey key{"da3-small", res, res, depthify::Precision::FP16};
+    const depthify::EngineKey key{id.c_str(), res, res, depthify::Precision::FP16};
     if (!backend.buildOrLoadEngine(key))
     {
         std::fprintf(stderr, "engine: %s\n", backend.lastError());
@@ -137,7 +143,7 @@ main(int argc, char** argv)
         backend.enqueue(stream);
         depthify::reduceRange(backend.outputBinding(), res, res, box, range, stream);
         depthify::postprocess(backend.outputBinding(), res, res, surf,
-                              int(img.w), int(img.h), box, range, false, stream);
+                              int(img.w), int(img.h), box, range, false, false, stream);
     };
 
     for (int i = 0; i < 10; ++i)
