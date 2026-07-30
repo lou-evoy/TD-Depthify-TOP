@@ -19,6 +19,25 @@ if(NOT EXISTS "${DEPTHIFY_TENSORRT_ROOT}/include/NvInfer.h")
 endif()
 
 option(DEPTHIFY_ALLOW_UNSUPPORTED_COMPILER "Pass -allow-unsupported-compiler to nvcc" OFF)
+option(DEPTHIFY_EMBED_TIER1 "Embed DA3-SMALL" ON)
+
+set(DEPTHIFY_MODEL_DIR "${CMAKE_SOURCE_DIR}/models" CACHE PATH "Exported fp16 onnx")
+
+set(DEPTHIFY_RC_ENTRIES "")
+function(depthify_embed option id file)
+    if(NOT ${option})
+        return()
+    endif()
+    set(path "${DEPTHIFY_MODEL_DIR}/${file}")
+    if(NOT EXISTS "${path}")
+        message(FATAL_ERROR "${option}=ON but ${path} is missing. Run tools/export_onnx.py first.")
+    endif()
+    string(REPLACE "\\" "\\\\" escaped "${path}")
+    set(DEPTHIFY_RC_ENTRIES "${DEPTHIFY_RC_ENTRIES}${id} RCDATA \"${escaped}\"\n" PARENT_SCOPE)
+endfunction()
+
+depthify_embed(DEPTHIFY_EMBED_TIER1 DEPTHIFY_RES_DA3_SMALL da3-small.fp16.onnx)
+configure_file(src/weights.rc.in "${CMAKE_BINARY_DIR}/weights.rc" @ONLY)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -52,8 +71,10 @@ target_link_libraries(depthify_core PUBLIC CUDA::cudart_static tensorrt)
 add_library(depthify MODULE
     src/depthify.cpp
     src/top.cpp
+    src/weights.cpp
+    "${CMAKE_BINARY_DIR}/weights.rc"
 )
-target_include_directories(depthify PRIVATE "${TD_SDK_DIR}")
+target_include_directories(depthify PRIVATE "${TD_SDK_DIR}" src)
 target_link_libraries(depthify PRIVATE depthify_core)
 
 add_executable(bench bench/main.cpp)

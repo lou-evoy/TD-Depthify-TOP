@@ -1,9 +1,13 @@
 #include "top.h"
 #include "passthrough.h"
+#include "weights.h"
 
 using namespace TD;
 
 namespace {
+
+// static-shape onnx, so each resolution needs its own embedded export
+constexpr int kResolutions[] = {504};
 
 int
 pixelBytes(OP_PixelFormat f)
@@ -48,6 +52,28 @@ pixelBytes(OP_PixelFormat f)
     }
 }
 
+bool
+isFloat(OP_PixelFormat f)
+{
+    switch (f)
+    {
+        case OP_PixelFormat::RGBA16Float:
+        case OP_PixelFormat::RGBA32Float:
+        case OP_PixelFormat::Mono16Float:
+        case OP_PixelFormat::Mono32Float:
+        case OP_PixelFormat::RG16Float:
+        case OP_PixelFormat::RG32Float:
+        case OP_PixelFormat::A16Float:
+        case OP_PixelFormat::A32Float:
+        case OP_PixelFormat::MonoA16Float:
+        case OP_PixelFormat::MonoA32Float:
+        case OP_PixelFormat::RGB11Float:
+            return true;
+        default:
+            return false;
+    }
+}
+
 void
 bindSurface(depthify::CudaStatus& st, cudaSurfaceObject_t* surface, cudaArray_t array)
 {
@@ -76,16 +102,98 @@ DepthifyTOP::DepthifyTOP(const OP_NodeInfo*, TOP_Context* context) :
     myContext(context)
 {
     CUDA_CHECK(myStatus, cudaStreamCreateWithFlags(&myStream, cudaStreamNonBlocking));
+    CUDA_CHECK(myStatus, cudaMalloc(&myRange, sizeof(float2)));
 }
 
 DepthifyTOP::~DepthifyTOP()
 {
+    if (myInTexture)
+        cudaDestroyTextureObject(myInTexture);
     if (myInSurface)
         cudaDestroySurfaceObject(myInSurface);
     if (myOutSurface)
         cudaDestroySurfaceObject(myOutSurface);
+    if (myRange)
+        cudaFree(myRange);
     if (myStream)
         cudaStreamDestroy(myStream);
+}
+
+void
+DepthifyTOP::getGeneralInfo(TOP_GeneralInfo* info, const OP_Inputs*, void*)
+{
+    info->cookEveryFrameIfAsked = true;
+}
+
+void
+DepthifyTOP::setupParameters(OP_ParameterManager* manager, void*)
+{
+    {
+        OP_NumericParameter np("Active");
+        np.label = "Active";
+        np.page = "Depth";
+        np.defaultValues[0] = 1.0;
+        manager->appendToggle(np);
+    }
+    {
+        OP_StringParameter sp("Model");
+        sp.label = "Model";
+        sp.page = "Depth";
+        sp.defaultValue = "da3small";
+        const char* names[] = {"da3small"};
+        const char* labels[] = {"DA3 Small"};
+        manager->appendMenu(sp, 1, names, labels);
+    }
+    {
+        OP_StringParameter sp("Resolution");
+        sp.label = "Resolution";
+        sp.page = "Depth";
+        sp.defaultValue = "504";
+        const char* names[] = {"504"};
+        manager->appendMenu(sp, 1, names, names);
+    }
+    {
+        OP_NumericParameter np("Invert");
+        np.label = "Invert";
+        np.page = "Output";
+        manager->appendToggle(np);
+    }
+}
+
+bool
+DepthifyTOP::ensureEngine(int resolution)
+{
+    if (myEngineReady && myResolution == resolution)
+        return true;
+
+    const Blob blob = weights(DEPTHIFY_RES_DA3_SMALL);
+    if (!blob.valid())
+    {
+        myError = "The embedded model is missing from this build.";
+        return false;
+    }
+
+    myBackend.load(blob.data, blob.bytes);
+
+    const EngineKey key{"da3-small", resolution, resolution, Precision::FP16};
+    myEngineReady = myBackend.buildOrLoadEngine(key);
+    myResolution = resolution;
+
+    if (!myEngineReady)
+        myError = myBackend.lastError();
+    return myEngineReady;
+}
+
+void
+DepthifyTOP::passthrough(const OP_CUDAArrayInfo* in, const OP_CUDAArrayInfo* out,
+                         const OP_TextureDesc& desc)
+{
+    bindSurface(myStatus, &myInSurface, in->cudaArray);
+    bindSurface(myStatus, &myOutSurface, out->cudaArray);
+    if (myStatus.ok())
+        CUDA_CHECK(myStatus, depthify::passthrough(myInSurface, myOutSurface, desc.width,
+                                                   desc.height, pixelBytes(desc.pixelFormat),
+                                                   myStream));
 }
 
 void
@@ -105,10 +213,12 @@ void
 DepthifyTOP::cook(TOP_Output* output, const OP_Inputs* inputs)
 {
     myError.clear();
+    myWarning.clear();
 
     if (!myStatus.ok())
     {
-        myError = std::string("CUDA error in ") + myStatus.call + ": " + cudaGetErrorString(myStatus.code);
+        myError = std::string("CUDA error in ") + myStatus.call + ": " +
+                  cudaGetErrorString(myStatus.code);
         return;
     }
 
@@ -120,7 +230,6 @@ DepthifyTOP::cook(TOP_Output* output, const OP_Inputs* inputs)
 
     const OP_TOPInput* in = inputs->getInputTOP(0);
     const OP_TextureDesc& desc = in->textureDesc;
-
     if (!desc.width || !desc.height)
         return;
 
@@ -137,6 +246,10 @@ DepthifyTOP::cook(TOP_Output* output, const OP_Inputs* inputs)
         return;
     }
 
+    const bool active = inputs->getParInt("Active") != 0;
+    const bool invert = inputs->getParInt("Invert") != 0;
+    const int resolution = kResolutions[inputs->getParInt("Resolution")];
+
     OP_CUDAAcquireInfo acquire;
     acquire.stream = myStream;
     const OP_CUDAArrayInfo* inArray = in->getCUDAArray(acquire, nullptr);
@@ -146,24 +259,125 @@ DepthifyTOP::cook(TOP_Output* output, const OP_Inputs* inputs)
     TOP_CUDAOutputInfo outInfo;
     outInfo.textureDesc = desc;
     outInfo.stream = myStream;
+    if (active)
+        outInfo.textureDesc.pixelFormat = OP_PixelFormat::Mono32Float;
+
     const OP_CUDAArrayInfo* outArray = output->createCUDAArray(outInfo, nullptr);
     if (!outArray)
         return;
 
+    const bool ready = active && ensureEngine(resolution);
+
     if (!myContext->beginCUDAOperations(nullptr))
         return;
 
-    bindSurface(myStatus, &myInSurface, inArray->cudaArray);
+    if (!ready)
+    {
+        passthrough(inArray, outArray, desc);
+        myContext->endCUDAOperations(nullptr);
+        return;
+    }
+
+    if (myBoundInput != inArray->cudaArray)
+    {
+        if (myInTexture)
+            cudaDestroyTextureObject(myInTexture);
+
+        cudaResourceDesc rd{};
+        rd.resType = cudaResourceTypeArray;
+        rd.res.array.array = inArray->cudaArray;
+
+        cudaTextureDesc td{};
+        td.addressMode[0] = cudaAddressModeClamp;
+        td.addressMode[1] = cudaAddressModeClamp;
+        td.filterMode = cudaFilterModeLinear;
+        td.readMode = isFloat(desc.pixelFormat) ? cudaReadModeElementType
+                                                : cudaReadModeNormalizedFloat;
+        td.normalizedCoords = 1;
+        CUDA_CHECK(myStatus, cudaCreateTextureObject(&myInTexture, &rd, &td, nullptr));
+        myBoundInput = inArray->cudaArray;
+    }
+
     bindSurface(myStatus, &myOutSurface, outArray->cudaArray);
 
+    const Letterbox box = letterbox(int(desc.width), int(desc.height), resolution, resolution);
+    const bool bgra = desc.pixelFormat == OP_PixelFormat::BGRA8Fixed;
+
     if (myStatus.ok())
-        CUDA_CHECK(myStatus, passthrough(myInSurface, myOutSurface,
-                                         desc.width, desc.height, bytes, myStream));
+    {
+        CUDA_CHECK(myStatus, preprocess(myInTexture, myBackend.inputBinding(), resolution,
+                                        resolution, box, bgra, myStream));
+        myBackend.enqueue(myStream);
+        CUDA_CHECK(myStatus, reduceRange(myBackend.outputBinding(), resolution, resolution,
+                                         box, myRange, myStream));
+        CUDA_CHECK(myStatus, postprocess(myBackend.outputBinding(), resolution, resolution,
+                                         myOutSurface, int(desc.width), int(desc.height),
+                                         box, myRange, invert, myStream));
+    }
 
     myContext->endCUDAOperations(nullptr);
 
     if (!myStatus.ok())
-        myError = std::string("CUDA error in ") + myStatus.call + ": " + cudaGetErrorString(myStatus.code);
+        myError = std::string("CUDA error in ") + myStatus.call + ": " +
+                  cudaGetErrorString(myStatus.code);
+}
+
+int32_t
+DepthifyTOP::getNumInfoCHOPChans(void*)
+{
+    return 3;
+}
+
+void
+DepthifyTOP::getInfoCHOPChan(int32_t index, OP_InfoCHOPChan* chan, void*)
+{
+    switch (index)
+    {
+        case 0:
+            chan->name->setString("infer_ms");
+            chan->value = myBackend.lastInferenceMs();
+            return;
+        case 1:
+            chan->name->setString("engine_ready");
+            chan->value = myEngineReady ? 1.0f : 0.0f;
+            return;
+        default:
+            chan->name->setString("resolution");
+            chan->value = float(myResolution);
+            return;
+    }
+}
+
+bool
+DepthifyTOP::getInfoDATSize(OP_InfoDATSize* size, void*)
+{
+    size->rows = 3;
+    size->cols = 2;
+    size->byColumn = false;
+    return true;
+}
+
+void
+DepthifyTOP::getInfoDATEntries(int32_t index, int32_t, OP_InfoDATEntries* entries, void*)
+{
+    char value[512];
+
+    switch (index)
+    {
+        case 0:
+            entries->values[0]->setString("model");
+            entries->values[1]->setString("DA3-SMALL");
+            return;
+        case 1:
+            entries->values[0]->setString("license");
+            entries->values[1]->setString("Apache-2.0");
+            return;
+        default:
+            entries->values[0]->setString("last_error");
+            std::snprintf(value, sizeof(value), "%s", myError.empty() ? "none" : myError.c_str());
+            entries->values[1]->setString(value);
+            return;
+    }
 }
 
 void
@@ -171,6 +385,13 @@ DepthifyTOP::getErrorString(OP_String* error, void*)
 {
     if (!myError.empty())
         error->setString(myError.c_str());
+}
+
+void
+DepthifyTOP::getWarningString(OP_String* warning, void*)
+{
+    if (!myWarning.empty())
+        warning->setString(myWarning.c_str());
 }
 
 }
