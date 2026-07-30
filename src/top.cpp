@@ -311,7 +311,8 @@ DepthifyTOP::cook(TOP_Output* output, const OP_Inputs* inputs)
     {
         CUDA_CHECK(myStatus, preprocess(myInTexture, myBackend.inputBinding(), resolution,
                                         resolution, box, bgra, myStream));
-        myBackend.enqueue(myStream);
+        if (!myBackend.enqueue(myStream))
+            myError = myBackend.lastError();
         CUDA_CHECK(myStatus, reduceRange(myBackend.outputBinding(), resolution, resolution,
                                          box, myRange, myStream));
         CUDA_CHECK(myStatus, postprocess(myBackend.outputBinding(), resolution, resolution,

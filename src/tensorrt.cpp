@@ -132,6 +132,7 @@ TensorRTBackend::release()
         cudaEventDestroy(myStop);
     myStart = nullptr;
     myStop = nullptr;
+    myRecorded = false;
 }
 
 bool
@@ -235,16 +236,22 @@ TensorRTBackend::finishEngine(const EngineKey& key)
 bool
 TensorRTBackend::enqueue(cudaStream_t stream)
 {
-    if (myStop && cudaEventQuery(myStop) == cudaSuccess)
+    // a never-recorded event reports complete, so guard before asking for its elapsed time
+    if (myRecorded && cudaEventQuery(myStop) == cudaSuccess)
         cudaEventElapsedTime(&myInferenceMs, myStart, myStop);
 
-    cudaEventRecord(myStart, stream);
+    CudaStatus st;
+    CUDA_CHECK(st, cudaEventRecord(myStart, stream));
     const bool ok = myContext->enqueueV3(stream);
-    cudaEventRecord(myStop, stream);
+    CUDA_CHECK(st, cudaEventRecord(myStop, stream));
+    myRecorded = true;
 
     if (!ok)
         myError = "TensorRT refused to enqueue the inference.";
-    return ok;
+    else if (!st.ok())
+        myError = cudaGetErrorString(st.code);
+
+    return ok && st.ok();
 }
 
 }

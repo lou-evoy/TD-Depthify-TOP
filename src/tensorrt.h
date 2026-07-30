@@ -52,6 +52,7 @@ private:
 
     cudaEvent_t myStart = nullptr;
     cudaEvent_t myStop = nullptr;
+    bool myRecorded = false;
     float myInferenceMs = 0.0f;
 
     std::string myError;
