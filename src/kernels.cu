@@ -72,15 +72,16 @@ resetKernel(unsigned int* range)
 }
 
 __device__ float
-sampleDepth(const float* depth, int w, int h, float fx, float fy)
+sampleDepth(const float* depth, int w, int h, float fx, float fy, int bx0, int by0,
+            int bx1, int by1)
 {
-    fx = fminf(fmaxf(fx - 0.5f, 0.0f), w - 1.0f);
-    fy = fminf(fmaxf(fy - 0.5f, 0.0f), h - 1.0f);
+    fx = fminf(fmaxf(fx - 0.5f, float(bx0)), float(bx1));
+    fy = fminf(fmaxf(fy - 0.5f, float(by0)), float(by1));
 
     const int x0 = int(fx);
     const int y0 = int(fy);
-    const int x1 = min(x0 + 1, w - 1);
-    const int y1 = min(y0 + 1, h - 1);
+    const int x1 = min(x0 + 1, bx1);
+    const int y1 = min(y0 + 1, by1);
     const float ax = fx - x0;
     const float ay = fy - y0;
 
@@ -140,9 +141,31 @@ luminance(cudaTextureObject_t guide, float u, float v)
 
 // joint bilateral upsample: the depth field is 5x smaller than the output, so steer the
 // interpolation with the input's own edges instead of blurring across them
+struct Content
+{
+    int x0;
+    int y0;
+    int x1;
+    int y1;
+};
+
+// the model predicts depth for the letterbox bars too; sampling must never reach into it
+__device__ Content
+content(depthify::Letterbox box, int dw, int dh)
+{
+    Content c;
+    c.x0 = max(int(ceilf(box.offsetX)), 0);
+    c.y0 = max(int(ceilf(box.offsetY)), 0);
+    c.x1 = min(int(floorf(box.offsetX + 1.0f / box.scaleX)) - 1, dw - 1);
+    c.y1 = min(int(floorf(box.offsetY + 1.0f / box.scaleY)) - 1, dh - 1);
+    c.x1 = max(c.x1, c.x0);
+    c.y1 = max(c.y1, c.y0);
+    return c;
+}
+
 __device__ float
 guidedDepth(const float* depth, int dw, int dh, float fx, float fy,
-            cudaTextureObject_t guide, float centre, depthify::Letterbox box)
+            cudaTextureObject_t guide, float centre, depthify::Letterbox box, Content bound)
 {
     const int x0 = int(floorf(fx - 0.5f));
     const int y0 = int(floorf(fy - 0.5f));
@@ -154,8 +177,8 @@ guidedDepth(const float* depth, int dw, int dh, float fx, float fy,
     {
         for (int i = -1; i <= 2; ++i)
         {
-            const int nx = min(max(x0 + i, 0), dw - 1);
-            const int ny = min(max(y0 + j, 0), dh - 1);
+            const int nx = min(max(x0 + i, bound.x0), bound.x1);
+            const int ny = min(max(y0 + j, bound.y0), bound.y1);
 
             const float du = nx + 0.5f - fx;
             const float dv = ny + 0.5f - fy;
@@ -172,8 +195,9 @@ guidedDepth(const float* depth, int dw, int dh, float fx, float fy,
         }
     }
 
-    return weight > 0.0f ? sum / weight : depth[min(max(y0, 0), dh - 1) * dw +
-                                                min(max(x0, 0), dw - 1)];
+    return weight > 0.0f ? sum / weight
+                         : depth[min(max(y0, bound.y0), bound.y1) * dw +
+                                 min(max(x0, bound.x0), bound.x1)];
 }
 
 template <bool Rgba>
@@ -190,10 +214,13 @@ postprocessKernel(const float* depth, int dw, int dh, cudaSurfaceObject_t dst,
     const float fx = box.offsetX + ((x + 0.5f) / w) / box.scaleX;
     const float fy = box.offsetY + ((y + 0.5f) / h) / box.scaleY;
 
+    const Content bound = content(box, dw, dh);
     const float d = guided
                         ? guidedDepth(depth, dw, dh, fx, fy, guide,
-                                      luminance(guide, (x + 0.5f) / w, (y + 0.5f) / h), box)
-                        : sampleDepth(depth, dw, dh, fx, fy);
+                                      luminance(guide, (x + 0.5f) / w, (y + 0.5f) / h), box,
+                                      bound)
+                        : sampleDepth(depth, dw, dh, fx, fy, bound.x0, bound.y0, bound.x1,
+                                      bound.y1);
 
     const float2 r = *range;
     float t = (d - r.x) / fmaxf(r.y - r.x, 1e-6f);
@@ -235,7 +262,12 @@ blendKernel(const float* current, float* history, int count, float keep, int see
         return;
 
     const float c = current[i];
-    history[i] = seeded ? history[i] * keep + c * (1.0f - keep) : c;
+    const float prev = history[i];
+
+    // blending a moving subject with its own past is a feedback trail, so only smooth
+    // pixels that barely moved and let real change through untouched
+    const float k = fabsf(c - prev) > 0.02f * fmaxf(fabsf(c), 1e-3f) ? 0.0f : keep;
+    history[i] = seeded ? prev * k + c * (1.0f - k) : c;
 }
 
 __global__ void
