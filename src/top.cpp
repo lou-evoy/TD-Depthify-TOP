@@ -11,12 +11,8 @@ using namespace TD;
 
 namespace {
 
-enum Normalize
-{
-    kPerFrame,
-    kEma,
-    kFixedRange,
-};
+// slow enough that the mapping stops pumping, fast enough to follow a cut within a second
+constexpr float kRangeAlpha = 0.05f;
 
 int
 pixelBytes(OP_PixelFormat f)
@@ -132,6 +128,8 @@ DepthifyTOP::~DepthifyTOP()
         cudaFree(myRange);
     if (mySmoothed)
         cudaFree(mySmoothed);
+    if (myHistory)
+        cudaFree(myHistory);
     if (myStream)
         cudaStreamDestroy(myStream);
 }
@@ -179,20 +177,22 @@ DepthifyTOP::setupParameters(OP_ParameterManager* manager, void*)
         OP_StringParameter sp("Normalize");
         sp.label = "Normalize";
         sp.page = "Output";
-        sp.defaultValue = "ema";
-        const char* names[] = {"perframe", "ema", "fixed"};
-        const char* labels[] = {"Per Frame", "EMA", "Fixed Range"};
-        manager->appendMenu(sp, 3, names, labels);
+        sp.defaultValue = "auto";
+        const char* names[] = {"auto", "fixed"};
+        const char* labels[] = {"Auto", "Fixed Range"};
+        manager->appendMenu(sp, 2, names, labels);
     }
     {
-        OP_NumericParameter np("Emaalpha");
-        np.label = "EMA Alpha";
+        OP_NumericParameter np("Temporal");
+        np.label = "Temporal";
         np.page = "Output";
-        np.defaultValues[0] = 0.05;
+        np.defaultValues[0] = 0.0;
         np.minValues[0] = 0.0;
-        np.maxValues[0] = 1.0;
+        np.maxValues[0] = 0.95;
         np.clampMins[0] = true;
         np.clampMaxes[0] = true;
+        np.minSliders[0] = 0.0;
+        np.maxSliders[0] = 0.95;
         manager->appendFloat(np);
     }
     {
@@ -221,15 +221,6 @@ DepthifyTOP::setupParameters(OP_ParameterManager* manager, void*)
         const char* names[] = {"none", "turbo", "viridis", "magma"};
         const char* labels[] = {"None", "Turbo", "Viridis", "Magma"};
         manager->appendMenu(sp, 4, names, labels);
-    }
-    {
-        OP_StringParameter sp("Format");
-        sp.label = "Format";
-        sp.page = "Output";
-        sp.defaultValue = "mono";
-        const char* names[] = {"mono", "rgba"};
-        const char* labels[] = {"32-bit float (R)", "32-bit float (RGBA)"};
-        manager->appendMenu(sp, 2, names, labels);
     }
 }
 
@@ -271,8 +262,21 @@ DepthifyTOP::ensureEngine(int variant)
     myEngineReady = myBackend.buildOrLoadEngine(key);
     myVariant = variant;
     myResolution = v.resolution;
-    // depth scale differs per model, so a carried-over smoothed range would be wrong
+    // depth scale differs per model, so carried-over smoothing state would be wrong
     mySeeded = false;
+    myHistorySeeded = false;
+
+    const int count = v.resolution * v.resolution;
+    if (myEngineReady && count != myHistoryCount)
+    {
+        if (myHistory)
+            cudaFree(myHistory);
+        myHistory = nullptr;
+        if (cudaMalloc(&myHistory, size_t(count) * sizeof(float)) == cudaSuccess)
+            myHistoryCount = count;
+        else
+            myHistoryCount = 0;
+    }
 
     if (!myEngineReady)
         myError = myBackend.lastError();
@@ -327,9 +331,9 @@ DepthifyTOP::cook(TOP_Output* output, const OP_Inputs* inputs)
     const bool active = inputs->getParInt("Active") != 0;
     const bool invert = inputs->getParInt("Invert") != 0;
     const int colormap = inputs->getParInt("Colormap");
-    const int normalize = inputs->getParInt("Normalize");
-    const float alpha = float(inputs->getParDouble("Emaalpha"));
-    const bool rgba = colormap > 0 || inputs->getParInt("Format") != 0;
+    const bool fixedRange = inputs->getParInt("Normalize") != 0;
+    const float temporal = float(inputs->getParDouble("Temporal"));
+    const bool rgba = colormap > 0;
 
     double nearPlane = 0.0;
     double farPlane = 0.0;
@@ -396,29 +400,36 @@ DepthifyTOP::cook(TOP_Output* output, const OP_Inputs* inputs)
             if (!myBackend.enqueue(myStream))
                 myError = myBackend.lastError();
 
-            const float2* range = myRange;
-            if (normalize == kFixedRange)
+            const float* field = myBackend.outputBinding();
+            if (temporal > 0.0f && myHistoryCount)
             {
-                CUDA_CHECK(myStatus, setRange(mySmoothed, float(nearPlane), float(farPlane),
-                                              myStream));
-                range = mySmoothed;
+                CUDA_CHECK(myStatus, blendDepth(field, myHistory, myHistoryCount, temporal,
+                                                myHistorySeeded, myStream));
+                myHistorySeeded = true;
+                field = myHistory;
             }
             else
             {
-                CUDA_CHECK(myStatus, reduceRange(myBackend.outputBinding(), resolution,
-                                                 resolution, box, myRange, myStream));
-                if (normalize == kEma)
-                {
-                    CUDA_CHECK(myStatus, smoothRange(myRange, mySmoothed, alpha, mySeeded,
-                                                     myStream));
-                    mySeeded = true;
-                    range = mySmoothed;
-                }
+                myHistorySeeded = false;
             }
 
-            CUDA_CHECK(myStatus, postprocess(myBackend.outputBinding(), resolution, resolution,
-                                             outSurface, int(desc.width), int(desc.height),
-                                             box, range, invert, rgba, colormap, myStream));
+            if (fixedRange)
+            {
+                CUDA_CHECK(myStatus, setRange(mySmoothed, float(nearPlane), float(farPlane),
+                                              myStream));
+            }
+            else
+            {
+                CUDA_CHECK(myStatus,
+                           reduceRange(field, resolution, resolution, box, myRange, myStream));
+                CUDA_CHECK(myStatus,
+                           smoothRange(myRange, mySmoothed, kRangeAlpha, mySeeded, myStream));
+                mySeeded = true;
+            }
+
+            CUDA_CHECK(myStatus, postprocess(field, resolution, resolution, outSurface,
+                                             int(desc.width), int(desc.height), box,
+                                             mySmoothed, invert, rgba, colormap, myStream));
         }
 
         cudaDestroyTextureObject(inTexture);

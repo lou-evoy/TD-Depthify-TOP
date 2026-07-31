@@ -178,6 +178,17 @@ smoothKernel(const float2* current, float2* ema, float alpha, int seeded)
 }
 
 __global__ void
+blendKernel(const float* current, float* history, int count, float keep, int seeded)
+{
+    const int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= count)
+        return;
+
+    const float c = current[i];
+    history[i] = seeded ? history[i] * keep + c * (1.0f - keep) : c;
+}
+
+__global__ void
 setRangeKernel(float2* range, float lo, float hi)
 {
     range->x = lo;
@@ -254,6 +265,16 @@ cudaError_t
 smoothRange(const float2* current, float2* ema, float alpha, bool seeded, cudaStream_t stream)
 {
     smoothKernel<<<1, 1, 0, stream>>>(current, ema, alpha, seeded ? 1 : 0);
+    return cudaGetLastError();
+}
+
+cudaError_t
+blendDepth(const float* current, float* history, int count, float keep, bool seeded,
+           cudaStream_t stream)
+{
+    const int block = 256;
+    blendKernel<<<(count + block - 1) / block, block, 0, stream>>>(
+        current, history, count, keep, seeded ? 1 : 0);
     return cudaGetLastError();
 }
 

@@ -25,6 +25,9 @@ cudaError_t smoothRange(const float2* current, float2* ema, float alpha, bool se
 
 cudaError_t setRange(float2* range, float near, float far, cudaStream_t stream);
 
+cudaError_t blendDepth(const float* current, float* history, int count, float keep,
+                       bool seeded, cudaStream_t stream);
+
 cudaError_t postprocess(const float* depth, int depthW, int depthH,
                         cudaSurfaceObject_t dst, int dstW, int dstH,
                         const Letterbox& box, const float2* range, bool invert, bool rgba,

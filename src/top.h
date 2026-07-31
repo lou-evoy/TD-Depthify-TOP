@@ -44,6 +44,10 @@ private:
     float2* mySmoothed = nullptr;
     bool mySeeded = false;
 
+    float* myHistory = nullptr;
+    int myHistoryCount = 0;
+    bool myHistorySeeded = false;
+
     CudaStatus myStatus;
     std::string myError;
     std::string myWarning;

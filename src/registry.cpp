@@ -43,6 +43,7 @@ constexpr Variant kVariants[] = {
     {kDa3Base, 504, DEPTHIFY_RES_DA3_BASE_504},
 #endif
 #ifdef DEPTHIFY_HAS_TIER3
+    {kDa3MonoLarge, 252, DEPTHIFY_RES_DA3MONO_LARGE_252},
     {kDa3MonoLarge, 504, DEPTHIFY_RES_DA3MONO_LARGE_504},
 #endif
 };
