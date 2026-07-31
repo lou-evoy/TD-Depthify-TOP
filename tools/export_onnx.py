@@ -72,8 +72,6 @@ def main():
     ap.add_argument("model", choices=sorted(MODELS))
     ap.add_argument("--out", default="models")
     ap.add_argument("--res", type=int, default=504)
-    ap.add_argument("--fixtures", default=None)
-    ap.add_argument("--min-corr", type=float, default=0.999)
     args = ap.parse_args()
 
     repo, license_id = MODELS[args.model]
@@ -129,33 +127,10 @@ def main():
     fp16_path = out / f"{args.model}.{args.res}.fp16.onnx"
     onnx.save(half, str(fp16_path))
 
+    fp32.unlink(missing_ok=True)
     print(f"{args.model}  {license_id}  {fp16_path}  {fp16_path.stat().st_size / 1e6:.1f} MB")
-
-    if not args.fixtures:
-        return 0
-
-    import onnxruntime as ort
-
-    sess = ort.InferenceSession(str(fp16_path), providers=["CPUExecutionProvider"])
-    paths = sorted(p for p in pathlib.Path(args.fixtures).iterdir()
-                   if p.suffix.lower() in (".png", ".jpg", ".jpeg"))[:8]
-
-    worst = 1.0
-    for p in paths:
-        x = load_fixture(p, hw).astype(np.float32)
-        with torch.inference_mode():
-            ref = wrapper(torch.from_numpy(x)).numpy()
-        got = sess.run(["depth"], {"image": x})[0]
-        if not np.isfinite(got).all():
-            print(f"FAIL {p.name}: non-finite output")
-            return 1
-        c = pearson(ref, got)
-        err = float(np.abs(ref - got).max())
-        worst = min(worst, c)
-        print(f"  {p.name:34s} {hw[1]}x{hw[0]}  corr {c:.6f}  maxabs {err:.5f}")
-
-    print(f"worst correlation {worst:.6f} (threshold {args.min_corr})")
-    return 0 if worst >= args.min_corr else 1
+    print(f"validate with: python tools/parity.py {args.model} {fp16_path} --res {args.res}")
+    return 0
 
 
 if __name__ == "__main__":

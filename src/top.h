@@ -41,6 +41,8 @@ private:
     int myResolution = 0;
     bool myEngineReady = false;
     float2* myRange = nullptr;
+    float2* mySmoothed = nullptr;
+    bool mySeeded = false;
 
     CudaStatus myStatus;
     std::string myError;

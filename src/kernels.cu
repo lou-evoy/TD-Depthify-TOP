@@ -93,10 +93,49 @@ sampleDepth(const float* depth, int w, int h, float fx, float fy)
            (p01 * (1.0f - ax) + p11 * ax) * ay;
 }
 
+__constant__ float3 kTurbo[9] = {
+    {0.190f, 0.072f, 0.232f}, {0.246f, 0.402f, 0.898f}, {0.125f, 0.669f, 0.965f},
+    {0.094f, 0.858f, 0.735f}, {0.386f, 0.980f, 0.406f}, {0.741f, 0.966f, 0.204f},
+    {0.965f, 0.780f, 0.176f}, {0.968f, 0.454f, 0.110f}, {0.706f, 0.016f, 0.150f}};
+
+__constant__ float3 kViridis[9] = {
+    {0.267f, 0.005f, 0.329f}, {0.283f, 0.141f, 0.458f}, {0.254f, 0.265f, 0.530f},
+    {0.207f, 0.372f, 0.553f}, {0.164f, 0.471f, 0.558f}, {0.128f, 0.567f, 0.551f},
+    {0.135f, 0.659f, 0.518f}, {0.478f, 0.821f, 0.318f}, {0.993f, 0.906f, 0.144f}};
+
+__constant__ float3 kMagma[9] = {
+    {0.001f, 0.000f, 0.014f}, {0.106f, 0.068f, 0.255f}, {0.288f, 0.101f, 0.427f},
+    {0.472f, 0.140f, 0.458f}, {0.665f, 0.184f, 0.419f}, {0.855f, 0.271f, 0.331f},
+    {0.971f, 0.470f, 0.294f}, {0.996f, 0.712f, 0.442f}, {0.987f, 0.991f, 0.750f}};
+
+__device__ float3
+ramp(const float3* stops, float t)
+{
+    const float u = fminf(fmaxf(t, 0.0f), 1.0f) * 8.0f;
+    const int i = min(int(u), 7);
+    const float f = u - i;
+    const float3 a = stops[i];
+    const float3 b = stops[i + 1];
+    return make_float3(a.x + (b.x - a.x) * f, a.y + (b.y - a.y) * f, a.z + (b.z - a.z) * f);
+}
+
+__device__ float3
+colorize(int map, float t)
+{
+    switch (map)
+    {
+        case 1: return ramp(kTurbo, t);
+        case 2: return ramp(kViridis, t);
+        case 3: return ramp(kMagma, t);
+        default: return make_float3(t, t, t);
+    }
+}
+
 template <bool Rgba>
 __global__ void
 postprocessKernel(const float* depth, int dw, int dh, cudaSurfaceObject_t dst,
-                  int w, int h, depthify::Letterbox box, const float2* range, bool invert)
+                  int w, int h, depthify::Letterbox box, const float2* range, bool invert,
+                  int map)
 {
     const int x = blockIdx.x * blockDim.x + threadIdx.x;
     const int y = blockIdx.y * blockDim.y + threadIdx.y;
@@ -107,15 +146,42 @@ postprocessKernel(const float* depth, int dw, int dh, cudaSurfaceObject_t dst,
     const float fy = box.offsetY + ((y + 0.5f) / h) / box.scaleY;
 
     const float2 r = *range;
-    float t = (sampleDepth(depth, dw, dh, fx, fy) - r.x) / (r.y - r.x);
+    float t = (sampleDepth(depth, dw, dh, fx, fy) - r.x) / fmaxf(r.y - r.x, 1e-6f);
     t = fminf(fmaxf(t, 0.0f), 1.0f);
-    if (invert)
+
+    // the model outputs true depth but every depth visualisation convention shows near bright
+    if (!invert)
         t = 1.0f - t;
 
     if constexpr (Rgba)
-        surf2Dwrite(make_float4(t, t, t, 1.0f), dst, x * (int)sizeof(float4), y);
+    {
+        const float3 c = colorize(map, t);
+        surf2Dwrite(make_float4(c.x, c.y, c.z, 1.0f), dst, x * (int)sizeof(float4), y);
+    }
     else
+    {
         surf2Dwrite(t, dst, x * (int)sizeof(float), y);
+    }
+}
+
+__global__ void
+smoothKernel(const float2* current, float2* ema, float alpha, int seeded)
+{
+    const float2 c = *current;
+    if (!seeded)
+    {
+        *ema = c;
+        return;
+    }
+    ema->x += (c.x - ema->x) * alpha;
+    ema->y += (c.y - ema->y) * alpha;
+}
+
+__global__ void
+setRangeKernel(float2* range, float lo, float hi)
+{
+    range->x = lo;
+    range->y = hi > lo ? hi : lo + 1e-6f;
 }
 
 dim3
@@ -169,18 +235,32 @@ reduceRange(const float* depth, int w, int h, const Letterbox& box,
 cudaError_t
 postprocess(const float* depth, int depthW, int depthH, cudaSurfaceObject_t dst,
             int dstW, int dstH, const Letterbox& box, const float2* range, bool invert,
-            bool rgba, cudaStream_t stream)
+            bool rgba, int colormap, cudaStream_t stream)
 {
     const dim3 block(16, 16);
     const dim3 g = grid(dstW, dstH, block);
 
     if (rgba)
         postprocessKernel<true><<<g, block, 0, stream>>>(
-            depth, depthW, depthH, dst, dstW, dstH, box, range, invert);
+            depth, depthW, depthH, dst, dstW, dstH, box, range, invert, colormap);
     else
         postprocessKernel<false><<<g, block, 0, stream>>>(
-            depth, depthW, depthH, dst, dstW, dstH, box, range, invert);
+            depth, depthW, depthH, dst, dstW, dstH, box, range, invert, colormap);
 
+    return cudaGetLastError();
+}
+
+cudaError_t
+smoothRange(const float2* current, float2* ema, float alpha, bool seeded, cudaStream_t stream)
+{
+    smoothKernel<<<1, 1, 0, stream>>>(current, ema, alpha, seeded ? 1 : 0);
+    return cudaGetLastError();
+}
+
+cudaError_t
+setRange(float2* range, float near, float far, cudaStream_t stream)
+{
+    setRangeKernel<<<1, 1, 0, stream>>>(range, near, far);
     return cudaGetLastError();
 }
 
