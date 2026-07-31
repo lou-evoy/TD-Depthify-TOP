@@ -20,7 +20,14 @@ licence that allows commercial use. Weights are converted to fp16 ONNX by
 - Copyright (c) 2025 ByteDance Ltd. and/or its affiliates
 - Build option: `DEPTHIFY_EMBED_TIER2`
 
-Both are from the Depth Anything 3 release. The model cards request the following citation:
+### DA3MONO-LARGE
+
+- Source: https://huggingface.co/depth-anything/DA3MONO-LARGE
+- Licence: Apache-2.0
+- Copyright (c) 2025 ByteDance Ltd. and/or its affiliates
+- Build option: `DEPTHIFY_EMBED_TIER3`
+
+All are from the Depth Anything 3 release. The model cards request the following citation:
 
 ```
 @article{depthanything3,

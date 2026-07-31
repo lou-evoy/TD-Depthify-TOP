@@ -21,6 +21,11 @@ Measured at 504x504 fp16 on an RTX 5060 Laptop, sm_120.
 | DA3-SMALL | 34.3M | 504 | 67 MB | 5.09 ms | Apache-2.0 |
 | DA3-BASE | 120M | 252 | 215 MB | 8.71 ms | Apache-2.0 |
 | DA3-BASE | 120M | 504 | 208 MB | 11.69 ms | Apache-2.0 |
+| DA3MONO-LARGE | 350M | 504 | 680 MB | 32.28 ms | Apache-2.0 |
+
+DA3MONO-LARGE cannot sustain 60fps on this hardware. Async execution keeps the network at
+rate but the depth field itself updates at roughly 30Hz. Turn `DEPTHIFY_EMBED_TIER3=OFF` to
+drop it and 671MB from the plugin.
 
 Each resolution is a separate embedded ONNX, because the export bakes its shape into the
 graph. Halving the resolution quarters the patch count but only cuts inference by a third:

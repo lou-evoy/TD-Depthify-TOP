@@ -13,6 +13,9 @@ enum Index
 #ifdef DEPTHIFY_HAS_TIER2
     kDa3Base,
 #endif
+#ifdef DEPTHIFY_HAS_TIER3
+    kDa3MonoLarge,
+#endif
 };
 
 constexpr Model kModels[] = {
@@ -24,6 +27,10 @@ constexpr Model kModels[] = {
     {"da3-base", "da3base", "DA3 Base", "DA3-BASE", "Apache-2.0",
      "https://huggingface.co/depth-anything/DA3-BASE"},
 #endif
+#ifdef DEPTHIFY_HAS_TIER3
+    {"da3mono-large", "da3monolarge", "DA3 Mono Large", "DA3MONO-LARGE", "Apache-2.0",
+     "https://huggingface.co/depth-anything/DA3MONO-LARGE"},
+#endif
 };
 
 constexpr Variant kVariants[] = {
@@ -34,6 +41,9 @@ constexpr Variant kVariants[] = {
 #ifdef DEPTHIFY_HAS_TIER2
     {kDa3Base, 252, DEPTHIFY_RES_DA3_BASE_252},
     {kDa3Base, 504, DEPTHIFY_RES_DA3_BASE_504},
+#endif
+#ifdef DEPTHIFY_HAS_TIER3
+    {kDa3MonoLarge, 504, DEPTHIFY_RES_DA3MONO_LARGE_504},
 #endif
 };
 
