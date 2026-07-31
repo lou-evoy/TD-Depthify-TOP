@@ -48,6 +48,13 @@ private:
     int myHistoryCount = 0;
     bool myHistorySeeded = false;
 
+    int myNextSlot = 0;
+    int myOldest = -1;
+    int myInFlight = 0;
+    int myLatency = 0;
+    int myResultSlot = 0;
+    bool myHasResult = false;
+
     CudaStatus myStatus;
     std::string myError;
     std::string myWarning;

@@ -7,6 +7,7 @@
 #include <cstdio>
 #include <fstream>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace {
@@ -94,8 +95,11 @@ main(int argc, char** argv)
     id = id.substr(0, id.find('.'));
 
     const auto t0 = std::chrono::steady_clock::now();
-    const depthify::EngineKey key{id.c_str(), res, res, depthify::Precision::FP16};
-    if (!backend.buildOrLoadEngine(key))
+    backend.buildOrLoadEngine({id.c_str(), res, res, depthify::Precision::FP16});
+    while (backend.building())
+        std::this_thread::sleep_for(std::chrono::milliseconds(200));
+
+    if (!backend.publish())
     {
         std::fprintf(stderr, "engine: %s\n", backend.lastError());
         for (const auto& l : backend.log())
@@ -139,10 +143,10 @@ main(int argc, char** argv)
     const depthify::Letterbox box = depthify::letterbox(int(img.w), int(img.h), res, res);
 
     auto frame = [&]() {
-        depthify::preprocess(tex, backend.inputBinding(), res, res, box, false, stream);
-        backend.enqueue(stream);
-        depthify::reduceRange(backend.outputBinding(), res, res, box, range, stream);
-        depthify::postprocess(backend.outputBinding(), res, res, surf,
+        depthify::preprocess(tex, backend.inputBinding(0), res, res, box, false, stream);
+        backend.enqueue(0, stream);
+        depthify::reduceRange(backend.outputBinding(0), res, res, box, range, stream);
+        depthify::postprocess(backend.outputBinding(0), res, res, surf,
                               int(img.w), int(img.h), box, range, false, false, 0, stream);
     };
 
@@ -166,6 +170,7 @@ main(int argc, char** argv)
         cudaStreamSynchronize(stream);
         wall.push_back(float(std::chrono::duration<double, std::milli>(
             std::chrono::steady_clock::now() - s).count()));
+        backend.complete(0);
         infer.push_back(backend.lastInferenceMs());
     }
 

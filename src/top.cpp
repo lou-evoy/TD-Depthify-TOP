@@ -222,6 +222,15 @@ DepthifyTOP::setupParameters(OP_ParameterManager* manager, void*)
         const char* labels[] = {"None", "Turbo", "Viridis", "Magma"};
         manager->appendMenu(sp, 4, names, labels);
     }
+    {
+        OP_StringParameter sp("Timing");
+        sp.label = "Timing";
+        sp.page = "Depth";
+        sp.defaultValue = "async";
+        const char* names[] = {"async", "sync"};
+        const char* labels[] = {"Async", "Sync"};
+        manager->appendMenu(sp, 2, names, labels);
+    }
 }
 
 void
@@ -245,41 +254,52 @@ DepthifyTOP::buildDynamicMenu(const OP_Inputs* inputs, OP_BuildDynamicMenuInfo* 
 bool
 DepthifyTOP::ensureEngine(int variant)
 {
-    if (myEngineReady && myVariant == variant)
-        return true;
-
-    const Variant& v = variants()[variant];
-    const Blob blob = weights(v.resource);
-    if (!blob.valid())
+    if (myVariant != variant)
     {
-        myError = "The embedded model is missing from this build.";
-        return false;
+        const Variant& v = variants()[variant];
+        const Blob blob = weights(v.resource);
+        if (!blob.valid())
+        {
+            myError = "The embedded model is missing from this build.";
+            return false;
+        }
+
+        myBackend.load(blob.data, blob.bytes);
+        myBackend.buildOrLoadEngine(
+            {models()[v.model].id, v.resolution, v.resolution, Precision::FP16});
+
+        myVariant = variant;
+        myResolution = v.resolution;
+        myEngineReady = false;
+        // depth scale differs per model, so carried-over smoothing state would be wrong
+        mySeeded = false;
+        myHistorySeeded = false;
+        myHasResult = false;
+        myInFlight = 0;
+        myOldest = -1;
+        myNextSlot = 0;
     }
 
-    myBackend.load(blob.data, blob.bytes);
-
-    const EngineKey key{models()[v.model].id, v.resolution, v.resolution, Precision::FP16};
-    myEngineReady = myBackend.buildOrLoadEngine(key);
-    myVariant = variant;
-    myResolution = v.resolution;
-    // depth scale differs per model, so carried-over smoothing state would be wrong
-    mySeeded = false;
-    myHistorySeeded = false;
-
-    const int count = v.resolution * v.resolution;
-    if (myEngineReady && count != myHistoryCount)
+    if (!myEngineReady && myBackend.publish())
     {
-        if (myHistory)
-            cudaFree(myHistory);
-        myHistory = nullptr;
-        if (cudaMalloc(&myHistory, size_t(count) * sizeof(float)) == cudaSuccess)
-            myHistoryCount = count;
-        else
-            myHistoryCount = 0;
+        myEngineReady = true;
+
+        const int count = myResolution * myResolution;
+        if (count != myHistoryCount)
+        {
+            if (myHistory)
+                cudaFree(myHistory);
+            myHistory = nullptr;
+            myHistoryCount =
+                cudaMalloc(&myHistory, size_t(count) * sizeof(float)) == cudaSuccess ? count : 0;
+        }
     }
 
-    if (!myEngineReady)
+    if (myBackend.failed())
         myError = myBackend.lastError();
+    else if (myBackend.building())
+        myWarning = "Building the engine for this model, output is passing through.";
+
     return myEngineReady;
 }
 
@@ -332,6 +352,7 @@ DepthifyTOP::cook(TOP_Output* output, const OP_Inputs* inputs)
     const bool invert = inputs->getParInt("Invert") != 0;
     const int colormap = inputs->getParInt("Colormap");
     const bool fixedRange = inputs->getParInt("Normalize") != 0;
+    const bool sync = inputs->getParInt("Timing") != 0;
     const float temporal = float(inputs->getParDouble("Temporal"));
     const bool rgba = colormap > 0;
 
@@ -395,17 +416,48 @@ DepthifyTOP::cook(TOP_Output* output, const OP_Inputs* inputs)
 
         if (myStatus.ok())
         {
-            CUDA_CHECK(myStatus, preprocess(inTexture, myBackend.inputBinding(), resolution,
-                                            resolution, box, bgra, myStream));
-            if (!myBackend.enqueue(myStream))
-                myError = myBackend.lastError();
+            if (myInFlight < kSlots)
+            {
+                CUDA_CHECK(myStatus, preprocess(inTexture, myBackend.inputBinding(myNextSlot),
+                                                resolution, resolution, box, bgra, myStream));
+                if (!myBackend.enqueue(myNextSlot, myStream))
+                    myError = myBackend.lastError();
 
-            const float* field = myBackend.outputBinding();
+                if (myOldest < 0)
+                    myOldest = myNextSlot;
+                myNextSlot = (myNextSlot + 1) % kSlots;
+                ++myInFlight;
+            }
+
+            // the first frame has nothing to present, and sync mode wants this frame's depth
+            if (sync || !myHasResult)
+                CUDA_CHECK(myStatus, cudaStreamSynchronize(myStream));
+
+            // never wait otherwise: if nothing has landed, re-present the last depth field
+            int retired = -1;
+            while (myInFlight > 0 && myBackend.complete(myOldest))
+            {
+                retired = myOldest;
+                myOldest = (myOldest + 1) % kSlots;
+                --myInFlight;
+            }
+            myLatency = myInFlight;
+
+            if (retired >= 0)
+            {
+                myResultSlot = retired;
+                myHasResult = true;
+            }
+
+            const float* field = myBackend.outputBinding(myResultSlot);
             if (temporal > 0.0f && myHistoryCount)
             {
-                CUDA_CHECK(myStatus, blendDepth(field, myHistory, myHistoryCount, temporal,
-                                                myHistorySeeded, myStream));
-                myHistorySeeded = true;
+                if (retired >= 0)
+                {
+                    CUDA_CHECK(myStatus, blendDepth(field, myHistory, myHistoryCount, temporal,
+                                                    myHistorySeeded, myStream));
+                    myHistorySeeded = true;
+                }
                 field = myHistory;
             }
             else
@@ -446,7 +498,7 @@ DepthifyTOP::cook(TOP_Output* output, const OP_Inputs* inputs)
 int32_t
 DepthifyTOP::getNumInfoCHOPChans(void*)
 {
-    return 3;
+    return 6;
 }
 
 void
@@ -459,8 +511,20 @@ DepthifyTOP::getInfoCHOPChan(int32_t index, OP_InfoCHOPChan* chan, void*)
             chan->value = myBackend.lastInferenceMs();
             return;
         case 1:
+            chan->name->setString("latency_frames");
+            chan->value = float(myLatency);
+            return;
+        case 2:
             chan->name->setString("engine_ready");
             chan->value = myEngineReady ? 1.0f : 0.0f;
+            return;
+        case 3:
+            chan->name->setString("building");
+            chan->value = myBackend.building() ? 1.0f : 0.0f;
+            return;
+        case 4:
+            chan->name->setString("vram_mb");
+            chan->value = float(myBackend.deviceBytes() >> 20);
             return;
         default:
             chan->name->setString("resolution");
