@@ -31,6 +31,7 @@ cudaError_t blendDepth(const float* current, float* history, int count, float ke
 cudaError_t postprocess(const float* depth, int depthW, int depthH,
                         cudaSurfaceObject_t dst, int dstW, int dstH,
                         const Letterbox& box, const float2* range, bool invert, bool rgba,
-                        int colormap, cudaStream_t stream);
+                        int colormap, cudaTextureObject_t guide, bool guided,
+                        cudaStream_t stream);
 
 }

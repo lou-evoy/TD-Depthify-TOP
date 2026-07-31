@@ -208,6 +208,12 @@ DepthifyTOP::setupParameters(OP_ParameterManager* manager, void*)
         manager->appendFloat(np, 2);
     }
     {
+        OP_NumericParameter np("Guidedupsample");
+        np.label = "Guided Upsample";
+        np.page = "Output";
+        manager->appendToggle(np);
+    }
+    {
         OP_NumericParameter np("Invert");
         np.label = "Invert";
         np.page = "Output";
@@ -354,6 +360,7 @@ DepthifyTOP::cook(TOP_Output* output, const OP_Inputs* inputs)
     const bool fixedRange = inputs->getParInt("Normalize") != 0;
     const bool sync = inputs->getParInt("Timing") != 0;
     const float temporal = float(inputs->getParDouble("Temporal"));
+    const bool guided = inputs->getParInt("Guidedupsample") != 0;
     const bool rgba = colormap > 0;
 
     double nearPlane = 0.0;
@@ -481,7 +488,8 @@ DepthifyTOP::cook(TOP_Output* output, const OP_Inputs* inputs)
 
             CUDA_CHECK(myStatus, postprocess(field, resolution, resolution, outSurface,
                                              int(desc.width), int(desc.height), box,
-                                             mySmoothed, invert, rgba, colormap, myStream));
+                                             mySmoothed, invert, rgba, colormap, inTexture,
+                                             guided, myStream));
         }
 
         cudaDestroyTextureObject(inTexture);

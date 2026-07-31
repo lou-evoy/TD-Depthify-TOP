@@ -147,7 +147,7 @@ main(int argc, char** argv)
         backend.enqueue(0, stream);
         depthify::reduceRange(backend.outputBinding(0), res, res, box, range, stream);
         depthify::postprocess(backend.outputBinding(0), res, res, surf,
-                              int(img.w), int(img.h), box, range, false, false, 0, stream);
+                              int(img.w), int(img.h), box, range, false, false, 0, tex, true, stream);
     };
 
     for (int i = 0; i < 10; ++i)

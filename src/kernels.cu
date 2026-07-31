@@ -131,11 +131,56 @@ colorize(int map, float t)
     }
 }
 
+__device__ float
+luminance(cudaTextureObject_t guide, float u, float v)
+{
+    const float4 c = tex2D<float4>(guide, u, v);
+    return 0.299f * c.x + 0.587f * c.y + 0.114f * c.z;
+}
+
+// joint bilateral upsample: the depth field is 5x smaller than the output, so steer the
+// interpolation with the input's own edges instead of blurring across them
+__device__ float
+guidedDepth(const float* depth, int dw, int dh, float fx, float fy,
+            cudaTextureObject_t guide, float centre, depthify::Letterbox box)
+{
+    const int x0 = int(floorf(fx - 0.5f));
+    const int y0 = int(floorf(fy - 0.5f));
+
+    float sum = 0.0f;
+    float weight = 0.0f;
+
+    for (int j = -1; j <= 2; ++j)
+    {
+        for (int i = -1; i <= 2; ++i)
+        {
+            const int nx = min(max(x0 + i, 0), dw - 1);
+            const int ny = min(max(y0 + j, 0), dh - 1);
+
+            const float du = nx + 0.5f - fx;
+            const float dv = ny + 0.5f - fy;
+            const float spatial = __expf(-(du * du + dv * dv) * 0.25f);
+
+            const float lu = (nx + 0.5f - box.offsetX) * box.scaleX;
+            const float lv = (ny + 0.5f - box.offsetY) * box.scaleY;
+            const float dl = luminance(guide, lu, lv) - centre;
+            const float range = __expf(-(dl * dl) * 50.0f);
+
+            const float wgt = spatial * range;
+            sum += depth[ny * dw + nx] * wgt;
+            weight += wgt;
+        }
+    }
+
+    return weight > 0.0f ? sum / weight : depth[min(max(y0, 0), dh - 1) * dw +
+                                                min(max(x0, 0), dw - 1)];
+}
+
 template <bool Rgba>
 __global__ void
 postprocessKernel(const float* depth, int dw, int dh, cudaSurfaceObject_t dst,
                   int w, int h, depthify::Letterbox box, const float2* range, bool invert,
-                  int map)
+                  int map, cudaTextureObject_t guide, bool guided)
 {
     const int x = blockIdx.x * blockDim.x + threadIdx.x;
     const int y = blockIdx.y * blockDim.y + threadIdx.y;
@@ -145,8 +190,13 @@ postprocessKernel(const float* depth, int dw, int dh, cudaSurfaceObject_t dst,
     const float fx = box.offsetX + ((x + 0.5f) / w) / box.scaleX;
     const float fy = box.offsetY + ((y + 0.5f) / h) / box.scaleY;
 
+    const float d = guided
+                        ? guidedDepth(depth, dw, dh, fx, fy, guide,
+                                      luminance(guide, (x + 0.5f) / w, (y + 0.5f) / h), box)
+                        : sampleDepth(depth, dw, dh, fx, fy);
+
     const float2 r = *range;
-    float t = (sampleDepth(depth, dw, dh, fx, fy) - r.x) / fmaxf(r.y - r.x, 1e-6f);
+    float t = (d - r.x) / fmaxf(r.y - r.x, 1e-6f);
     t = fminf(fmaxf(t, 0.0f), 1.0f);
 
     // the model outputs true depth but every depth visualisation convention shows near bright
@@ -246,17 +296,20 @@ reduceRange(const float* depth, int w, int h, const Letterbox& box,
 cudaError_t
 postprocess(const float* depth, int depthW, int depthH, cudaSurfaceObject_t dst,
             int dstW, int dstH, const Letterbox& box, const float2* range, bool invert,
-            bool rgba, int colormap, cudaStream_t stream)
+            bool rgba, int colormap, cudaTextureObject_t guide, bool guided,
+            cudaStream_t stream)
 {
     const dim3 block(16, 16);
     const dim3 g = grid(dstW, dstH, block);
 
     if (rgba)
         postprocessKernel<true><<<g, block, 0, stream>>>(
-            depth, depthW, depthH, dst, dstW, dstH, box, range, invert, colormap);
+            depth, depthW, depthH, dst, dstW, dstH, box, range, invert, colormap, guide,
+            guided);
     else
         postprocessKernel<false><<<g, block, 0, stream>>>(
-            depth, depthW, depthH, dst, dstW, dstH, box, range, invert, colormap);
+            depth, depthW, depthH, dst, dstW, dstH, box, range, invert, colormap, guide,
+            guided);
 
     return cudaGetLastError();
 }
