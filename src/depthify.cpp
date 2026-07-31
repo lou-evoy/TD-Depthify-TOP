@@ -20,7 +20,8 @@ FillTOPPluginInfo(TOP_PluginInfo* info)
     info->customOPInfo.minInputs = 1;
     info->customOPInfo.maxInputs = 1;
     info->customOPInfo.majorVersion = 0;
-    info->customOPInfo.minorVersion = 1;
+    // bump whenever parameters change or saved projects keep stale parameter state
+    info->customOPInfo.minorVersion = 7;
 }
 
 DLLEXPORT TOP_CPlusPlusBase*

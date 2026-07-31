@@ -2,6 +2,14 @@
 
 namespace {
 
+struct Content
+{
+    int x0;
+    int y0;
+    int x1;
+    int y1;
+};
+
 __constant__ float kMean[3] = {0.485f, 0.456f, 0.406f};
 __constant__ float kStd[3] = {0.229f, 0.224f, 0.225f};
 
@@ -141,28 +149,6 @@ luminance(cudaTextureObject_t guide, float u, float v)
 
 // joint bilateral upsample: the depth field is 5x smaller than the output, so steer the
 // interpolation with the input's own edges instead of blurring across them
-struct Content
-{
-    int x0;
-    int y0;
-    int x1;
-    int y1;
-};
-
-// the model predicts depth for the letterbox bars too; sampling must never reach into it
-__device__ Content
-content(depthify::Letterbox box, int dw, int dh)
-{
-    Content c;
-    c.x0 = max(int(ceilf(box.offsetX)), 0);
-    c.y0 = max(int(ceilf(box.offsetY)), 0);
-    c.x1 = min(int(floorf(box.offsetX + 1.0f / box.scaleX)) - 1, dw - 1);
-    c.y1 = min(int(floorf(box.offsetY + 1.0f / box.scaleY)) - 1, dh - 1);
-    c.x1 = max(c.x1, c.x0);
-    c.y1 = max(c.y1, c.y0);
-    return c;
-}
-
 __device__ float
 guidedDepth(const float* depth, int dw, int dh, float fx, float fy,
             cudaTextureObject_t guide, float centre, depthify::Letterbox box, Content bound)
@@ -204,17 +190,17 @@ template <bool Rgba>
 __global__ void
 postprocessKernel(const float* depth, int dw, int dh, cudaSurfaceObject_t dst,
                   int w, int h, depthify::Letterbox box, const float2* range, bool invert,
-                  int map, cudaTextureObject_t guide, bool guided)
+                  int map, cudaTextureObject_t guide, bool guided, Content bound,
+                  float spanX, float spanY)
 {
     const int x = blockIdx.x * blockDim.x + threadIdx.x;
     const int y = blockIdx.y * blockDim.y + threadIdx.y;
     if (x >= w || y >= h)
         return;
 
-    const float fx = box.offsetX + ((x + 0.5f) / w) / box.scaleX;
-    const float fy = box.offsetY + ((y + 0.5f) / h) / box.scaleY;
+    const float fx = box.offsetX + (x + 0.5f) * spanX;
+    const float fy = box.offsetY + (y + 0.5f) * spanY;
 
-    const Content bound = content(box, dw, dh);
     const float d = guided
                         ? guidedDepth(depth, dw, dh, fx, fy, guide,
                                       luminance(guide, (x + 0.5f) / w, (y + 0.5f) / h), box,
@@ -334,14 +320,26 @@ postprocess(const float* depth, int depthW, int depthH, cudaSurfaceObject_t dst,
     const dim3 block(16, 16);
     const dim3 g = grid(dstW, dstH, block);
 
+    // the model predicts depth for the letterbox bars too; sampling must never reach in
+    const float contentW = 1.0f / box.scaleX;
+    const float contentH = 1.0f / box.scaleY;
+    Content bound;
+    bound.x0 = max(int(ceilf(box.offsetX)), 0);
+    bound.y0 = max(int(ceilf(box.offsetY)), 0);
+    bound.x1 = max(min(int(floorf(box.offsetX + contentW)) - 1, depthW - 1), bound.x0);
+    bound.y1 = max(min(int(floorf(box.offsetY + contentH)) - 1, depthH - 1), bound.y0);
+
+    const float spanX = contentW / dstW;
+    const float spanY = contentH / dstH;
+
     if (rgba)
         postprocessKernel<true><<<g, block, 0, stream>>>(
             depth, depthW, depthH, dst, dstW, dstH, box, range, invert, colormap, guide,
-            guided);
+            guided, bound, spanX, spanY);
     else
         postprocessKernel<false><<<g, block, 0, stream>>>(
             depth, depthW, depthH, dst, dstW, dstH, box, range, invert, colormap, guide,
-            guided);
+            guided, bound, spanX, spanY);
 
     return cudaGetLastError();
 }

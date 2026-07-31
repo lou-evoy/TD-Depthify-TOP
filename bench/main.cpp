@@ -66,6 +66,7 @@ main(int argc, char** argv)
     }
     const int res = argc > 4 ? std::atoi(argv[4]) : 504;
     const int iters = argc > 5 ? std::atoi(argv[5]) : 100;
+    const bool guided = argc > 6 ? std::atoi(argv[6]) != 0 : false;
 
     if (!depthify::useTouchDesignerRuntime())
     {
@@ -147,7 +148,7 @@ main(int argc, char** argv)
         backend.enqueue(0, stream);
         depthify::reduceRange(backend.outputBinding(0), res, res, box, range, stream);
         depthify::postprocess(backend.outputBinding(0), res, res, surf,
-                              int(img.w), int(img.h), box, range, false, false, 0, tex, true, stream);
+                              int(img.w), int(img.h), box, range, false, false, 0, tex, guided, stream);
     };
 
     for (int i = 0; i < 10; ++i)
@@ -174,8 +175,8 @@ main(int argc, char** argv)
         infer.push_back(backend.lastInferenceMs());
     }
 
-    std::printf("%dx%d fp16  infer p50 %.2f  p90 %.2f  |  full frame p50 %.2f  p90 %.2f  p99 %.2f ms\n",
-                res, res, percentile(infer, 0.50f), percentile(infer, 0.90f),
+    std::printf("%dx%d fp16 guided=%d  infer p50 %.2f  p90 %.2f  |  full frame p50 %.2f  p90 %.2f  p99 %.2f ms\n",
+                res, res, int(guided), percentile(infer, 0.50f), percentile(infer, 0.90f),
                 percentile(wall, 0.50f), percentile(wall, 0.90f), percentile(wall, 0.99f));
 
     std::vector<float> out(size_t(img.w) * img.h);
