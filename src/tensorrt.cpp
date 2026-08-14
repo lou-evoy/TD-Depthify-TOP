@@ -185,7 +185,12 @@ TensorRTBackend::buildPlan(const EngineKey& key)
         return {};
 
     auto config = std::unique_ptr<nvinfer1::IBuilderConfig>(builder->createBuilderConfig());
-    config->setBuilderOptimizationLevel(5);
+    // Level 3 builds in a fraction of the level-5 time for near-identical inference
+    // speed, and capping the workspace stops the builder from claiming every free byte
+    // of VRAM — unbounded, a first build on a laptop pages the whole desktop out and
+    // the machine appears frozen for minutes.
+    config->setBuilderOptimizationLevel(3);
+    config->setMemoryPoolLimit(nvinfer1::MemoryPoolType::kWORKSPACE, 2ull << 30);
     if (key.precision == Precision::FP16)
         config->setFlag(nvinfer1::BuilderFlag::kFP16);
 

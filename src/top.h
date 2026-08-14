@@ -9,6 +9,10 @@
 
 namespace depthify {
 
+// single source of truth for the plugin version; keep the numeric parts in sync with
+// customOPInfo.major/minorVersion in depthify.cpp
+constexpr const char* kVersion = "0.8.0";
+
 class DepthifyTOP : public TD::TOP_CPlusPlusBase
 {
 public:
@@ -28,6 +32,7 @@ public:
                            void* reserved) override;
     void getErrorString(TD::OP_String* error, void* reserved) override;
     void getWarningString(TD::OP_String* warning, void* reserved) override;
+    void getInfoPopupString(TD::OP_String* info, void* reserved) override;
 
 private:
     void cook(TD::TOP_Output* output, const TD::OP_Inputs* inputs);

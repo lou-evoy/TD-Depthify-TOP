@@ -135,9 +135,12 @@ DepthifyTOP::~DepthifyTOP()
 }
 
 void
-DepthifyTOP::getGeneralInfo(TOP_GeneralInfo* info, const OP_Inputs*, void*)
+DepthifyTOP::getGeneralInfo(TOP_GeneralInfo* info, const OP_Inputs* inputs, void*)
 {
     info->cookEveryFrameIfAsked = true;
+    // keep the Version field read-only (runs even when execute early-returns)
+    if (inputs)
+        inputs->enablePar("Version", false);
 }
 
 void
@@ -236,6 +239,14 @@ DepthifyTOP::setupParameters(OP_ParameterManager* manager, void*)
         const char* names[] = {"async", "sync"};
         const char* labels[] = {"Async", "Sync"};
         manager->appendMenu(sp, 2, names, labels);
+    }
+    // read-only build version on its own tab, matching the other nodes in the family
+    {
+        OP_StringParameter sp("Version");
+        sp.label = "Version";
+        sp.page = "Version";
+        sp.defaultValue = kVersion;
+        manager->appendString(sp);
     }
 }
 
@@ -573,6 +584,14 @@ DepthifyTOP::getInfoDATEntries(int32_t index, int32_t, OP_InfoDATEntries* entrie
             entries->values[1]->setString(value);
             return;
     }
+}
+
+void
+DepthifyTOP::getInfoPopupString(OP_String* info, void*)
+{
+    char buf[64];
+    std::snprintf(buf, sizeof(buf), "Depthify v%s", kVersion);
+    info->setString(buf);
 }
 
 void

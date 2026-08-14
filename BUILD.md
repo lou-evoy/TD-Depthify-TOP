@@ -64,17 +64,19 @@ ctest --test-dir build -C Release --output-on-failure
 
 ## Commands
 
+From an *x64 Native Tools Command Prompt* (matches the other nodes in the family):
+
 ```bash
-cmake -S . -B build -G "Visual Studio 18 2026" -A x64
+cmake -S . -B build -G "NMake Makefiles" -DCMAKE_BUILD_TYPE=Release
 ```
 
 ```bash
-cmake --build build --config Release
+cmake --build build --target install_to_td
 ```
 
-```bash
-cmake --build build --config Release --target install_to_td
-```
+The Visual Studio generator works too if you prefer an IDE build:
+`cmake -S . -B build -G "Visual Studio 18 2026" -A x64`, then
+`cmake --build build --config Release --target install_to_td`.
 
 `install_to_td` copies `depthify.dll` to `%USERPROFILE%/Documents/Derivative/Plugins/`.
 

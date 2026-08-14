@@ -9,3 +9,16 @@ models/*.pt
 models/*.safetensors
 src/generated/
 tests/fixtures/
+
+# compiled / linked artifacts
+*.dll
+*.exe
+*.obj
+*.lib
+*.exp
+*.pdb
+*.ilk
+
+# OS
+Thumbs.db
+.DS_Store
